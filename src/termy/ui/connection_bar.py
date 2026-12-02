@@ -34,6 +34,7 @@ class ConnectionBar(QToolBar):
         self.setObjectName("connection")
         self._state = State.DISCONNECTED
         self._wanted: tuple[str | None, int | None] = (None, None)  # channel and device ID
+        self._forced: set[QCheckBox] = set()  # selected by the user, although the identifier doesn't need it
 
         self.transport = QComboBox()
         self.transport.addItem("CAN", CAN)
@@ -98,23 +99,43 @@ class ConnectionBar(QToolBar):
         box.setMinimumContentsLength(11)
         tip = (
             f"CAN identifier {of}, hexadecimal: 600 and 0x600 are the same.\n"
-            "Standard up to 0x7FF, extended up to 0x1FFFFFFF."
+            "Standard up to 0x7FF, extended up to 0x1FFFFFFF; above 0x7FF it is extended by itself."
         )
         box.setToolTip(tip)
         extended = QCheckBox("ext")
-        extended.setToolTip(f"{name} uses an extended (29-bit) identifier")
+        extended.setToolTip(
+            f"{name} uses an extended (29-bit) identifier.\n"
+            "Follows the identifier, until you select it: then it stays selected."
+        )
         edit = box.lineEdit()
         assert edit is not None
+        edit.textEdited.connect(lambda: self._follow_identifier(box, extended))  # before Enter connects
         edit.returnPressed.connect(self.toggled)
         edit.editingFinished.connect(lambda: self._on_identifier(box, extended))
-        extended.clicked.connect(lambda: self._on_identifier(box, extended))
+        extended.clicked.connect(lambda checked: self._on_extended(box, extended, checked))
         box.activated.connect(lambda index: self._on_chosen(box, extended, index))
         return box, extended
+
+    def _on_extended(self, box: QComboBox, extended: QCheckBox, checked: bool) -> None:
+        """Selected by the user: it stays. Deselected: it follows the identifier again."""
+        self._set_forced(extended, checked)
+        self._on_identifier(box, extended)
+
+    def _set_forced(self, extended: QCheckBox, forced: bool) -> None:
+        (self._forced.add if forced else self._forced.discard)(extended)
+
+    def _follow_identifier(self, box: QComboBox, extended: QCheckBox) -> None:
+        try:
+            value = _hex("", box.currentText())
+        except ValueError:
+            return
+        extended.setChecked(value > 0x7FF or extended in self._forced)
 
     def _on_identifier(self, box: QComboBox, extended: QCheckBox) -> None:
         """Show how the input is understood, and mark it if it is not valid."""
         edit = box.lineEdit()
         assert edit is not None
+        self._follow_identifier(box, extended)
         try:
             value = _hex("", edit.text())
         except ValueError:
@@ -127,7 +148,7 @@ class ConnectionBar(QToolBar):
 
     def _on_chosen(self, box: QComboBox, extended: QCheckBox, index: int) -> None:
         identifier, ext = _split_identifier(box.itemText(index))
-        extended.setChecked(ext)
+        self._set_forced(extended, ext and _is_standard(identifier))
         box.setEditText(identifier)
         self._on_identifier(box, extended)
 
@@ -179,7 +200,8 @@ class ConnectionBar(QToolBar):
         self.tx_extended.setChecked(config.tx_extended)
         self.rx_id.setEditText(f"0x{config.rx_id:X}")
         self.rx_extended.setChecked(config.rx_extended)
-        for box in (self.tx_id, self.rx_id):
+        for box, extended in ((self.tx_id, self.tx_extended), (self.rx_id, self.rx_extended)):
+            self._set_forced(extended, extended.isChecked() and _is_standard(box.currentText()))
             edit = box.lineEdit()
             assert edit is not None
             edit.setStyleSheet("")
@@ -260,6 +282,13 @@ def _hex(name: str, text: str) -> int:
         return int(text.strip(), 16)
     except ValueError:
         raise ValueError(f"{name} identifier {text!r} is not a hexadecimal number") from None
+
+
+def _is_standard(text: str) -> bool:
+    try:
+        return _hex("", text) <= 0x7FF
+    except ValueError:
+        return True
 
 
 def _split_identifier(text: str) -> tuple[str, bool]:

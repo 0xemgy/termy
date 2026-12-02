@@ -331,3 +331,30 @@ def test_dirty_rows_are_exact() -> None:
         screen.dirty.clear()
         Parser(screen).feed(data)
         assert screen.dirty == want, data
+
+
+# ---------------------------------------------------------------------- origin mode
+
+
+def test_a_device_that_sets_origin_mode_but_addresses_the_whole_screen() -> None:
+    """As seen on a real device: the first row appeared in the first row of the scroll region."""
+    init = b"\x1b[5;6r\x1b[?6h\x1b7"
+    update = b"\x1b8\x1b7\x1b[1;3Htime\x1b[3;1Hvalue"
+    followed, ignored = Screen(10, 6), Screen(10, 6)
+    ignored.set_ignore_origin(True)
+    for screen in (followed, ignored):
+        Parser(screen).feed(init + update + update)
+    assert [row.rstrip() for row in followed.text] == ["", "", "", "", "  time", "value"]
+    assert [row.rstrip() for row in ignored.text] == ["  time", "", "value", "", "", ""]
+
+
+def test_ignoring_origin_mode_takes_effect_at_once_and_also_after_restoring_the_cursor() -> None:
+    screen = Screen(10, 6)
+    parser = Parser(screen)
+    parser.feed(b"\x1b[5;6r\x1b[?6h\x1b7")
+    screen.set_ignore_origin(True)
+    parser.feed(b"\x1b[1;1Ha\x1b8\x1b[2;1Hb")
+    assert [row.rstrip() for row in screen.text[:2]] == ["a", "b"]
+    screen.set_ignore_origin(False)
+    parser.feed(b"\x1b[?6h\x1b[1;1Hc")
+    assert screen.text[4].rstrip() == "c"

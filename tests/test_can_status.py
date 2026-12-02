@@ -8,7 +8,7 @@ from PySide6.QtGui import QEnterEvent
 from PySide6.QtWidgets import QApplication, QPushButton
 from pytestqt.qtbot import QtBot
 
-from termy.core.project import load
+from termy.core.project import CanConfig, load
 from termy.transport import pcan
 from termy.transport.pcan import ChannelInfo, PcanChannel
 from termy.ui import connection_bar
@@ -79,7 +79,7 @@ def test_bus_off_is_shown_and_reset_by_the_user(qtbot: QtBot, monkeypatch: pytes
     device = w.connect()
     assert w.opened == ("PCAN_USBBUS1", 250_000, 1)
     device.incoming.put(frame(b"12345678"))
-    qtbot.waitUntil(lambda: "all RX: 1" in w.panel.counters.text())
+    qtbot.waitUntil(lambda: "RX all 1" in w.panel.counters.text())
     feedback = w.window.command_panel.feedback
     assert not feedback.isVisible()
 
@@ -310,13 +310,14 @@ def test_frames_of_the_configured_identifiers_are_counted_and_can_be_reset(
     qtbot.keyClick(w.window.command_panel.input, Qt.Key.Key_Return)
     for can_id in (0x601, 0x123, 0x601):
         device.incoming.put(frame(b"1", can_id))
-    qtbot.waitUntil(lambda: w.panel.counters.text() == "RX 0x601: 2  TX 0x600: 2  all RX: 3")
+    qtbot.waitUntil(lambda: w.panel.counters.text() == "TX 2  RX 2  RX all 3")
     w.hover()
-    assert "2 received, all identifiers 3" in w.panel.details.text.text()
+    details = w.panel.details.text.text()
+    assert "RX 0x601" in details and "2 received" in details and "3 received with any" in details
     w.click(w.panel.details.counters_button)
-    qtbot.waitUntil(lambda: w.panel.counters.text() == "RX 0x601: 0  TX 0x600: 0  all RX: 0")
+    qtbot.waitUntil(lambda: w.panel.counters.text() == "TX 0  RX 0  RX all 0")
     device.incoming.put(frame(b"1", 0x601))
-    qtbot.waitUntil(lambda: w.panel.counters.text() == "RX 0x601: 1  TX 0x600: 0  all RX: 1")
+    qtbot.waitUntil(lambda: w.panel.counters.text() == "TX 0  RX 1  RX all 1")
     assert len(w.devices) == 1, "the bus is not reset"
 
 
@@ -358,7 +359,8 @@ def test_the_bus_replaces_the_hints(qtbot: QtBot, monkeypatch: pytest.MonkeyPatc
     [
         ("600", False, "0x600", True),
         ("0x7ff", False, "0x7FF", True),
-        ("800", False, "0x800", False),
+        ("800", False, "0x800", True),
+        ("20000000", False, "0x20000000", False),
         ("18da10f1", True, "0x18DA10F1", True),
         ("xyz", False, "xyz", False),
     ],
@@ -375,6 +377,62 @@ def test_identifiers_show_how_they_are_understood(
     assert edit.text() == shown
     assert ("color" in edit.styleSheet()) is not valid
     assert "0x600" in w.bar.tx_id.toolTip()
+
+
+def test_extended_follows_the_identifier_until_the_user_selects_it(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = Window(qtbot, monkeypatch, [ADAPTER])
+    edit = w.bar.tx_id.lineEdit()
+    assert edit is not None
+    extended = w.bar.tx_extended
+
+    def typed(text: str) -> bool:
+        edit.selectAll()
+        qtbot.keyClicks(edit, text)
+        return extended.isChecked()
+
+    assert [typed("0"), typed("7FF"), typed("800"), typed("18DA10F1"), typed("1")] == [
+        False,
+        False,
+        True,
+        True,
+        False,
+    ]
+    extended.click()
+    assert [typed("2"), typed("18DA10F1"), typed("3")] == [True, True, True]
+    extended.click()
+    assert [typed("4"), typed("800"), typed("5")] == [False, True, False]
+    typed("800")
+    extended.click()
+    assert extended.isChecked(), "0x800 is never a standard identifier"
+    assert typed("6") is False
+    assert not w.bar.rx_extended.isChecked()
+
+
+def test_extended_selected_before_the_first_entry_stays(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = Window(qtbot, monkeypatch, [ADAPTER])
+    w.bar.rx_id.setEditText("")
+    w.bar.rx_extended.click()
+    edit = w.bar.rx_id.lineEdit()
+    assert edit is not None
+    qtbot.keyClicks(edit, "12")
+    assert w.bar.rx_extended.isChecked()
+
+
+def test_a_standard_number_that_is_extended_in_the_project_stays_so(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = Window(qtbot, monkeypatch, [ADAPTER])
+    w.bar.show_can(CanConfig(tx_id=0x12, tx_extended=True, rx_id=0x18DA10F1, rx_extended=True))
+    for box in (w.bar.tx_id, w.bar.rx_id):
+        edit = box.lineEdit()
+        assert edit is not None
+        edit.selectAll()
+        qtbot.keyClicks(edit, "34")
+    assert (w.bar.tx_extended.isChecked(), w.bar.rx_extended.isChecked()) == (True, False)
 
 
 def test_used_identifiers_are_offered_again(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:

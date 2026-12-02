@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
@@ -22,7 +23,7 @@ from termy.core.project import (
 from termy.term.parser import Parser
 from termy.term.screen import Screen
 from termy.transport.base import State, Transport
-from termy.ui import connection_bar
+from termy.ui import connection_bar, dialogs
 from termy.ui.command_manager import CommandBrowser, CommandManager, shortcut_problem
 from termy.ui.dialogs import ProjectDialog, SettingsDialog
 from termy.ui.fonts import monospaced
@@ -285,7 +286,7 @@ def test_changed_commands_are_saved_and_used(window: MainWindow, qtbot: QtBot) -
 def test_browser(qtbot: QtBot) -> None:
     browser = CommandBrowser()
     qtbot.addWidget(browser)
-    catalog = Catalog([Command("motor start", "start", "Start it", "Motor"), Command("version")])
+    catalog = Catalog([Command("motor start", "start", "Start it", "Motor", "Ctrl+1"), Command("version")])
     browser.set_source(lambda: catalog)
     browser.set_recent(["help"])
 
@@ -302,6 +303,51 @@ def test_browser(qtbot: QtBot) -> None:
     with qtbot.waitSignal(browser.loaded) as blocker:
         browser.tree.itemActivated.emit(group.child(0), 0)
     assert blocker.args == ["motor start"]
+    item = group.child(0)
+    assert item is not None
+    assert [item.text(i) for i in range(4)] == ["start", "▶ Send", "Ctrl+1", "Start it"]
+    sent: list[str] = []
+    browser.send_requested.connect(sent.append)
+    for column in range(4):
+        browser.tree.itemClicked.emit(item, column)
+    browser.tree.itemClicked.emit(group, 1)
+    assert sent == ["motor start"], "only Send sends"
+    with qtbot.assertNotEmitted(browser.loaded):
+        browser.tree.itemActivated.emit(item, 1)
+
+
+def test_sidebar_sends_and_keeps_what_is_typed(window: MainWindow) -> None:
+    transport = Loopback()
+    window.controller.connect_to(transport)
+    window.command_panel.input.setText("unfinished")
+    window.browser.send_requested.emit("motor start")
+    assert transport.sent == b"motor start\r"
+    assert window.command_panel.input.text() == "unfinished"
+    assert window.command_panel.strip.shown == ["motor start"]
+    window.browser.send_requested.emit("set <name>")
+    assert transport.sent == b"motor start\r", "placeholders have to be filled in"
+    assert window.command_panel.input.text() == "set <name>"
+
+
+def test_sidebar_without_connection_explains(window: MainWindow) -> None:
+    window.browser.send_requested.emit("motor start")
+    assert "Not connected" in window.command_panel.feedback.text()
+    assert window.command_panel.strip.shown == []
+
+
+def test_the_command_line_stays_at_the_bottom_without_gaps(window: MainWindow, qtbot: QtBot) -> None:
+    window._apply_appearance(Appearance(history_rows=8))
+    window.terminal.setMinimumHeight(50)
+    window.resize(900, 600)
+    for rows, height in ((8, 600), (1, 600), (1, 900), (2, 500)):
+        window._apply_appearance(Appearance(history_rows=rows))
+        window.terminal.setMinimumHeight(50)
+        window.resize(900, height)
+        qtbot.wait(50)
+        panel = window.command_panel
+        assert panel.height() == panel.sizeHint().height()
+        assert window.terminal.geometry().bottom() + 1 == panel.geometry().top()
+        assert panel.input.geometry().top() - panel.strip.geometry().bottom() < 12
 
 
 def test_browser_loads_into_the_input(window: MainWindow) -> None:
@@ -402,6 +448,10 @@ def test_row_and_column(window: MainWindow) -> None:
     label = window._position_label
     terminal = window.terminal
     assert label.text() == ""
+    window._position_actions["always"].trigger()
+    assert label.text() == "Row –, Col –"
+    window._position_actions["hover"].trigger()
+    assert label.text() == ""
     terminal.hovered.emit(3, 14)
     assert label.text() == "Row 3, Col 14"
     terminal.hovered.emit(0, 0)
@@ -409,8 +459,10 @@ def test_row_and_column(window: MainWindow) -> None:
     window._position_actions["always"].trigger()
     window._screen.y, window._screen.x = 4, 6
     window.controller.screen_changed.emit()
-    assert label.text() == "Row 5, Col 7", "the cursor of the device"
+    assert label.text() == "Row 3, Col 14", "the last one; the cursor of the device would flicker"
     terminal.hovered.emit(1, 1)
+    assert label.text() == "Row 1, Col 1"
+    terminal.hovered.emit(0, 0)
     assert label.text() == "Row 1, Col 1"
     window._position_actions["off"].trigger()
     assert label.text() == ""
@@ -436,6 +488,35 @@ def test_unsupported_sequences_can_be_looked_up(window: MainWindow) -> None:
     Parser(window._screen).feed(b"\x1b[?1049h\x1b[?1049h\x1bY")
     assert "2 x  CSI ?1049h" in window.unsupported_text()
     assert "ESC Y" in window.unsupported_text()
+
+
+def test_unsupported_sequences_can_be_copied(
+    window: MainWindow, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    copied: list[str] = []
+    clipboard = SimpleNamespace(setText=copied.append)
+    monkeypatch.setattr(dialogs, "QGuiApplication", SimpleNamespace(clipboard=lambda: clipboard))
+    dialog = dialogs.TextDialog("Title", "     1 x  ESC 1")
+    qtbot.addWidget(dialog)
+    dialog.copy_button.click()
+    assert copied == ["     1 x  ESC 1"]
+    dialog.text.selectAll()
+    assert dialog.text.textCursor().selectedText() == "     1 x  ESC 1"
+    assert dialog.text.isReadOnly()
+
+
+def test_origin_mode_is_a_project_setting(window: MainWindow, qtbot: QtBot) -> None:
+    assert not window._screen.ignore_origin
+    dialog = ProjectDialog(window.project)
+    qtbot.addWidget(dialog)
+    dialog.origin_mode.setChecked(False)
+    dialog.apply_to(window.project)
+    window.save_project()
+    window._show_project()
+    assert window._screen.ignore_origin
+    assert load(window.file.path).project.terminal.origin_mode is False
+    dialog.defaults_button.click()
+    assert dialog.origin_mode.isChecked()
 
 
 def test_the_terminal_asks_for_room_for_all_rows(window: MainWindow) -> None:

@@ -132,6 +132,19 @@ def test_the_example_of_the_spec_with_the_keyboard_alone(rig: Rig) -> None:
     assert rig.popup == []
 
 
+def test_up_and_down_choose_in_the_open_list(rig: Rig) -> None:
+    rig.type("st")
+    texts = [rig.press(Key.Key_Tab)]
+    assert len(rig.popup) == 3
+    texts += [rig.press(Key.Key_Down), rig.press(Key.Key_Down), rig.press(Key.Key_Up)]
+    assert texts == ["motor start", "get status", "motor stop", "get status"]
+    assert rig.input.popup.currentRow() == 1
+    assert len(rig.popup) == 3, "the list stays open"
+    rig.press(Key.Key_Return)
+    assert rig.sent == ["get status"]
+    assert rig.press(Key.Key_Up) == "get status", "without the list, it is the history"
+
+
 def test_single_match_is_inserted_without_popup(rig: Rig) -> None:
     rig.type("vers")
     assert rig.press(Key.Key_Tab) == "version"
@@ -169,6 +182,11 @@ def test_placeholders_are_visited_with_tab(rig: Rig) -> None:
     rig.type("1")
     rig.press(Key.Key_Return)
     assert rig.sent == ["digital_in set enable 1"]
+
+
+def test_a_click_on_the_list_leaves_the_focus_in_the_input(rig: Rig) -> None:
+    """Simulated clicks never move the focus, real ones do without this flag."""
+    assert rig.input.popup.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus
 
 
 def test_clicking_a_suggestion_does_not_send(rig: Rig) -> None:

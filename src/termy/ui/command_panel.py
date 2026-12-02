@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QToolTip,
     QVBoxLayout,
     QWidget,
@@ -53,7 +54,8 @@ class SuggestionPopup(QListWidget):
     def __init__(self, anchor: QWidget) -> None:
         super().__init__(anchor)
         self._anchor = anchor
-        self.setWindowFlags(Qt.WindowType.ToolTip)
+        # Without the second flag, a click takes the focus from the input, which closes the list too early.
+        self.setWindowFlags(Qt.WindowType.ToolTip | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -189,8 +191,9 @@ class CommandInput(QLineEdit):
         if self._mode is _Mode.SEARCHING:
             self._move_in_popup(step)
             return
-        if self._mode is _Mode.COMPLETING:
-            self._leave_popup()
+        if self._mode is _Mode.COMPLETING:  # as Tab
+            self._tab(step)
+            return
         text = self.history.previous(self.text()) if step < 0 else self.history.next()
         if text is not None:
             self.replace_text(text, select_placeholder=False)
@@ -441,6 +444,7 @@ class CommandPanel(QWidget):
         row.addWidget(self.input, 1)
         row.addWidget(self.send_button)
         layout = QVBoxLayout(self)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.addWidget(self.strip)
         layout.addWidget(self.feedback)
@@ -468,10 +472,13 @@ class CommandPanel(QWidget):
 
     def accepted(self, command: str) -> None:
         """The command was sent."""
-        self.input.history.add(command)
-        self.strip.show_entries(self.input.history.entries)
+        self.remember(command)
         self.input.clear()
         self.feedback.hide()
+
+    def remember(self, command: str) -> None:
+        self.input.history.add(command)
+        self.strip.show_entries(self.input.history.entries)
 
     def load(self, entry: str) -> None:
         """Put a command into the input. It is not sent."""

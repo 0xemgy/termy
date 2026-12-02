@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from PySide6.QtGui import QColor, QFont, QIcon, QPixmap
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from termy.core.project import LINE_ENDINGS, Project
 from termy.core.refresh import parse_marker
+from termy.ui.fonts import monospaced
 from termy.ui.settings import CURSORS, Appearance
 
 ENCODINGS = ("utf-8", "latin-1", "cp437", "ascii")
@@ -97,6 +99,14 @@ class ProjectDialog(_Dialog):
         terminal_form.addRow("Rows", self.rows)
         terminal_form.addRow("Scrollback lines", self.scrollback)
         terminal_form.addRow("Encoding", self.encoding)
+        self.origin_mode = QCheckBox("Follow the device")
+        self.origin_mode.setChecked(config.origin_mode)
+        self.origin_mode.setToolTip(
+            "On, as on a VT100: in origin mode (DECOM), rows count from the top of the scroll region.\n"
+            "Off: rows always count from the top of the screen. For devices that switch origin mode on,\n"
+            "but address the whole screen."
+        )
+        terminal_form.addRow("Origin mode", self.origin_mode)
 
         tcp = QGroupBox("TCP")
         tcp_form = QFormLayout(tcp)
@@ -140,6 +150,7 @@ class ProjectDialog(_Dialog):
         self.rows.setValue(default.terminal.rows)
         self.scrollback.setValue(default.terminal.scrollback)
         self.encoding.setCurrentText(default.terminal.encoding)
+        self.origin_mode.setChecked(default.terminal.origin_mode)
         self.timeout.setValue(default.tcp.timeout_ms)
         self.auto_reconnect.setChecked(default.tcp.auto_reconnect)
         self.rx_buffer.setValue(default.tcp.rx_buffer)
@@ -169,6 +180,7 @@ class ProjectDialog(_Dialog):
             rows=self.rows.value(),
             scrollback=self.scrollback.value(),
             encoding=self.encoding.currentText(),
+            origin_mode=self.origin_mode.isChecked(),
         )
         project.tcp = replace(
             project.tcp,
@@ -254,3 +266,22 @@ class SettingsDialog(_Dialog):
             cursor=CURSORS[self.cursor_style.currentIndex()],
             history_rows=self.history_rows.value(),
         )
+
+
+class TextDialog(QDialog):
+    """Text to read, select and copy."""
+
+    def __init__(self, title: str, text: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.text = QPlainTextEdit(text)
+        self.text.setReadOnly(True)
+        self.text.setFont(monospaced(10))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        self.copy_button = buttons.addButton("Copy All", QDialogButtonBox.ButtonRole.ActionRole)
+        self.copy_button.clicked.connect(lambda: QGuiApplication.clipboard().setText(text))
+        buttons.rejected.connect(self.reject)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.text)
+        layout.addWidget(buttons)
+        self.resize(480, 300)

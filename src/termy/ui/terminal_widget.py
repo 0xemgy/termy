@@ -27,6 +27,7 @@ from termy.term.selection import Position, Selection, Unit
 from termy.ui.fonts import monospaced
 
 FRAME_MS = 16
+_MARGIN_SHARE = 0.16
 _OTHER_HEIGHT = 320  # pixels for title bar, menus, tool bars, command line and status bar
 _FOREGROUND, _BACKGROUND = QColor("#d4d4d4"), QColor("#1e1e1e")
 _SELECTION_FG, _SELECTION_BG = QColor("#ffffff"), QColor("#264f78")
@@ -74,6 +75,7 @@ class TerminalWidget(QAbstractScrollArea):
         self._top = 0  # absolute number of the first shown line
         self._painted_scrolled = screen.scrolled
         self._fg, self._bg = _FOREGROUND, _BACKGROUND
+        self._margin = _blend(self._bg, self._fg)
         self._cursor_style = "block"
         self._show_cursor = True
         self._clicks = 0
@@ -120,6 +122,7 @@ class TerminalWidget(QAbstractScrollArea):
 
     def set_colors(self, foreground: str, background: str) -> None:
         self._fg, self._bg = QColor(foreground), QColor(background)
+        self._margin = _blend(self._bg, self._fg)
         self.viewport().update()
 
     def set_cursor_style(self, style: str) -> None:
@@ -264,7 +267,7 @@ class TerminalWidget(QAbstractScrollArea):
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self.viewport())
         region = event.region()
-        painter.fillRect(event.rect(), self._bg)
+        painter.fillRect(event.rect(), self._margin)  # around the grid, so that its size can be seen
         s = self.model
         for number in range(self._top, self._top + self._shown_rows):
             if s.first_line <= number < s.end_line and region.intersects(self._row_rect(number)):
@@ -436,6 +439,17 @@ class TerminalWidget(QAbstractScrollArea):
         menu.addSeparator()
         menu.addAction(clear)
         return menu
+
+
+def _blend(color: QColor, other: QColor) -> QColor:
+    """A little of the other colour."""
+
+    def mix(a: int, b: int) -> int:
+        return round(a + (b - a) * _MARGIN_SHARE)
+
+    return QColor(
+        mix(color.red(), other.red()), mix(color.green(), other.green()), mix(color.blue(), other.blue())
+    )
 
 
 def _color(value: int | None, default: QColor) -> QColor:

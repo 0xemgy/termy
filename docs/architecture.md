@@ -186,6 +186,8 @@ Three layers: **parser** (bytes to actions), **screen** (grid and state), **widg
 - Lines scrolled off a region that starts in row 1 go to the scrollback.
 - Resizing keeps the content: rows are dropped below the cursor first, then at the top into the scrollback.
 - A device can't change the size (132-column mode is ignored).
+- Origin mode is followed as on a VT100, unless the project switches that off (`origin_mode`), for devices that set it but
+  address the whole screen. Then it is ignored completely, also when the cursor is restored.
 - An unterminated string (OSC, DCS) ends after 4096 bytes.
 
 | Supported | Not supported, consumed silently |
@@ -237,7 +239,7 @@ One JSON file per project, with stable order and indentation, so it can be versi
   "version": 3,
   "id": "0b0f3c9e-6a0e-4a43-9a52-3d1f3f6c5a11",
   "name": "Motor ECU",
-  "terminal": { "cols": 80, "rows": 23, "scrollback": 2000, "encoding": "utf-8" },
+  "terminal": { "cols": 80, "rows": 23, "scrollback": 2000, "encoding": "utf-8", "origin_mode": true },
   "transport": "can",
   "tcp": {
     "host": "127.0.0.1", "port": 2323,

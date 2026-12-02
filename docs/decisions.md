@@ -43,6 +43,7 @@ Statuses:
 | §9.3 CAN FD | Prepared, not in v1 | 004 |
 | §11 detect lost messages | Not possible with raw framing; only overruns and bus errors | 004 |
 | §6.2 example: `sta` suggests `stop` | Not suggested; `motor stop` doesn't contain `sta` | – |
+| §2 resize the relative panel heights | The command line is as high as it has to be, the terminal takes the rest (user, 2026-12-02) | – |
 | §6.2 shortcuts for commands | A shortcut loads the command into the input; only Enter sends | – |
 | §13 colour palette | Text and background colour; the 16 ANSI colours are fixed | – |
 | §5.2 no duplicate consecutive commands | Every sent command is stored, with its time (user, 2026-12-02); Up and Down skip repetitions | – |

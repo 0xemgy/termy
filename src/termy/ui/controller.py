@@ -47,6 +47,11 @@ class Controller(QObject):
         self._local_echo = local_echo
         self._new_parser()
 
+    def set_ignore_origin(self, on: bool) -> None:
+        if on != self._screen.ignore_origin:
+            self._screen.set_ignore_origin(on)
+            self._record_state()
+
     def _new_parser(self) -> None:
         self._parser = Parser(self._screen, self._encoding)
         self.note("parser", encoding=self._encoding)

@@ -76,7 +76,9 @@ and CAN, and by a property test.
 - ☑ Feedback of the first use on the real device: CAN and 250 kbit/s as default, bus in the status bar, history of the
   identifiers, settings stored without connecting, file name in the title, row and column, cursor can be hidden, CR as
   default, Send button, history can be copied and shows repetitions and times, defaults can be restored,
-  frames per identifier with reset, bus details and reset in a popup of the status bar.
+  frames per identifier with reset, bus details and reset in a popup of the status bar. Second round: playback in place of
+  the connection bar, bus next to the connection, grid set off from its margin, no gaps at the command line, extended
+  identifiers by themselves, Send and shortcuts in the sidebar, origin mode as a setting.
 - ☑ README as listed in spec §19, example recording.
 - ☑ Copy as HTML; sending single control characters (e.g. Ctrl+C) from the menu.
 - ◐ Windows program (ADR-020): built and tried over TCP on the development PC. Open: CAN, and a PC without Python.
@@ -88,10 +90,12 @@ and CAN, and by a property test.
 ---
 
 ## Open questions
-1. **Misplaced row on the real device** (user, 2026-12-02): the time of the uppermost row appears in the second or third
-   lowest row, with the right column; the uppermost row seems to stay empty. Not reproduced: of 7,000 random sequences, 11
-   differ from xterm.js 6.0.0, none of them ordinary. Possible: too low a window hid the uppermost row (fixed), a scroll region
-   with relative movement or origin mode, another number of rows. Needed: a recording of the device.
+1. **Misplaced row on the real device** (user, 2026-12-02): a recording shows that origin mode (DECOM) is on, with the
+   scroll region 21 to 22, while the device addresses the whole screen. Row 1 then is row 21, as on a VT100. What switches it
+   on is not known, because the recording starts later. Candidates: `CSI ?6h`, or DECRC restoring it, which another terminal
+   may not do. The project setting "Origin mode" off places the recorded data correctly; to be confirmed on the device.
+   Needed: the start of the connection or of a page (recording before connecting), the exact unsupported sequence ("ESC 1" or
+   "ESC l"), and the terminal that shows it correctly.
 2. **PCAN nets through CanApi2.dll** (user, 2026-12-02): nice to have. The user's nets are shared with PCAN-View,
    PCAN-Explorer and custom tools. Possible in principle with ctypes, next to `PcanDevice`; ADR-003 would be superseded.
    The user has the DLL and may look for its header; without it the signatures are not known. Also open: 64-bit or not, and

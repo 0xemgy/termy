@@ -21,12 +21,11 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QSizePolicy,
-    QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
-from termy.core.commands import Catalog, Command
+from termy.core.commands import PLACEHOLDER, Catalog, Command
 from termy.core.files import home
 from termy.core.history import History
 from termy.core.project import LINE_ENDINGS, Project, ProjectError, ProjectFile, load
@@ -41,7 +40,7 @@ from termy.ui.command_manager import CommandBrowser, CommandManager, shortcut_pr
 from termy.ui.command_panel import CommandPanel
 from termy.ui.connection_bar import CAN, TCP, ConnectionBar
 from termy.ui.controller import Controller
-from termy.ui.dialogs import ProjectDialog, SettingsDialog
+from termy.ui.dialogs import ProjectDialog, SettingsDialog, TextDialog
 from termy.ui.fonts import monospaced
 from termy.ui.player import PlaybackBar, Player, format_time
 from termy.ui.settings import Appearance, Settings
@@ -76,16 +75,12 @@ class MainWindow(QMainWindow):
         self.browser = CommandBrowser()
         self._shortcuts: list[QShortcut] = []
 
-        splitter = QSplitter(Qt.Orientation.Vertical)
-        splitter.addWidget(self.terminal)
-        splitter.addWidget(self.command_panel)
-        splitter.setStretchFactor(0, 1)
-        splitter.setCollapsible(0, False)
-        splitter.setCollapsible(1, False)
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(splitter)
+        layout.setSpacing(0)
+        layout.addWidget(self.terminal, 1)  # takes all the room; the command line is as high as it has to be
+        layout.addWidget(self.command_panel)
         self.setCentralWidget(central)
 
         self.connection = ConnectionBar()
@@ -96,9 +91,7 @@ class MainWindow(QMainWindow):
         self.playback_bar = PlaybackBar()
         self.playback_bar.closed.connect(self.close_playback)
         self.playback_bar.export_requested.connect(self._export_snapshots)
-        self.addToolBarBreak()
         self.addToolBar(self.playback_bar)
-        self.playback_bar.hide()
         self.player: Player | None = None
         self.last_recording: Path | None = None
         self._build_status_bar()
@@ -106,11 +99,10 @@ class MainWindow(QMainWindow):
         browser_dock.hide()
         self._build_menus(browser_dock)
 
-        self._hovered = (0, 0)
+        self._hovered = self._last_hovered = (0, 0)
         self._appearance = self.settings.appearance
         self.terminal.hovered.connect(self._on_hovered)
         self.controller.screen_changed.connect(self.terminal.schedule_update)
-        self.controller.screen_changed.connect(self._show_position)
         self.controller.state_changed.connect(self._on_state)
         self.controller.error.connect(self.command_panel.show_error)
         self.controller.recording_changed.connect(self._show_recording)
@@ -121,6 +113,7 @@ class MainWindow(QMainWindow):
         self.command_panel.add_requested.connect(self._add_to_catalog)
         self.terminal.focus_input.connect(self.command_panel.input.setFocus)
         self.browser.loaded.connect(self.command_panel.load)
+        self.browser.send_requested.connect(self._send_from_sidebar)
         QApplication.instance().focusChanged.connect(self._update_hint)  # type: ignore[union-attr]
         self._apply_appearance(self.settings.appearance)
         self._show_project()
@@ -134,12 +127,17 @@ class MainWindow(QMainWindow):
         geometry, state = self.settings.window()
         self.restoreGeometry(geometry)
         self.restoreState(state)
+        self._set_live(True)  # only one of the tool bars, whatever was saved
+        self.command_panel.input.setFocus()
 
     # ------------------------------------------------------------------ building
 
     def _build_status_bar(self) -> None:
         self._connection_summary = QLabel()
         self.statusBar().addWidget(self._connection_summary)
+        self.can_status = CanStatus(self._channel)
+        self.can_status.bus_off.connect(self.command_panel.show_error)
+        self.statusBar().addWidget(self.can_status)
         self._hint = QLabel()
         self._hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)  # gives way first
         self._hint.setEnabled(False)
@@ -148,9 +146,6 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self._recording_label)
         self._position_label = QLabel()
         self.statusBar().addPermanentWidget(self._position_label)
-        self.can_status = CanStatus(self._channel)
-        self.can_status.bus_off.connect(self.command_panel.show_error)
-        self.statusBar().addPermanentWidget(self.can_status)
 
     def _dock(self, title: str, name: str, widget: QWidget) -> QDockWidget:
         dock = QDockWidget(title)
@@ -176,6 +171,9 @@ class MainWindow(QMainWindow):
 
         commands = bar.addMenu("&Commands")
         self._action(commands, "&Manage Commands…", self._manage_commands)
+        sidebar = browser_dock.toggleViewAction()
+        sidebar.setText("Command &Sidebar")
+        commands.addAction(sidebar)
         control = commands.addMenu("Send &Control Character")
         for code, text in _CONTROL_CHARACTERS:
             self._action(control, text, lambda code=code: self.controller.send(code, echo=False))
@@ -198,7 +196,7 @@ class MainWindow(QMainWindow):
         self._position_actions = self._shown_menu(view.addMenu("&Row and Column"), "position")
         self._time_actions = self._shown_menu(view.addMenu("Command &Times"), "times")
         view.addSeparator()
-        view.addAction(browser_dock.toggleViewAction())
+        view.addAction(sidebar)
 
         help_menu = bar.addMenu("&Help")
         self._action(help_menu, "&Keyboard Shortcuts", lambda: show_overview(self), Qt.Key.Key_F1)
@@ -234,6 +232,7 @@ class MainWindow(QMainWindow):
         if (config.cols, config.rows) != (self._screen.cols, self._screen.rows):
             self.terminal.resize_screen(config.cols, config.rows)
         self.controller.configure(config.encoding, project.local_echo)
+        self.controller.set_ignore_origin(not config.origin_mode)
         self.connection.show_tcp(project.tcp)
         self.connection.show_can(project.can)
         self.connection.set_identifiers(self.settings.identifiers("tx"), self.settings.identifiers("rx"))
@@ -469,7 +468,6 @@ class MainWindow(QMainWindow):
         self.player.failed.connect(self.command_panel.show_error)
         self.terminal.set_model(self.player.screen)
         self.playback_bar.set_player(self.player)
-        self.playback_bar.show()
         self._set_live(False)
         self.player.seek(1)  # the state at the start
         self._connection_summary.setText(f"▶ {path.name}")
@@ -483,15 +481,17 @@ class MainWindow(QMainWindow):
         self.player.deleteLater()
         self.player = None
         self.playback_bar.set_player(None)
-        self.playback_bar.hide()
         self.terminal.set_model(self._screen)
         self._set_live(True)
         self._on_state(self.controller.state)
         self.command_panel.input.setFocus()
 
     def _set_live(self, live: bool) -> None:
+        """The playback takes the place of the connection."""
         for widget in (self.connection, self.command_panel):
             widget.setEnabled(live)
+        self.connection.setVisible(live)
+        self.playback_bar.setVisible(not live)
         self._show_recording()
 
     def _export_snapshots(self) -> None:
@@ -549,16 +549,18 @@ class MainWindow(QMainWindow):
 
     def _on_hovered(self, row: int, column: int) -> None:
         self._hovered = (row, column)
+        if row:
+            self._last_hovered = (row, column)
         self._show_position()
 
     def _show_position(self) -> None:
-        """Row and column under the mouse, otherwise of the cursor of the device."""
-        mode, (row, column) = self._appearance.position, self._hovered
-        if mode == "always" and not row:
-            row, column = self.terminal.model.y + 1, self.terminal.model.x + 1
-        text = f"Row {row}, Col {column}" if mode != "off" and row else ""
-        if text != self._position_label.text():
-            self._position_label.setText(text)
+        """Row and column under the mouse; "always" keeps the last ones when the mouse leaves the grid."""
+        mode = self._appearance.position
+        row, column = self._last_hovered if mode == "always" else self._hovered
+        text = (
+            f"Row {row or '–'}, Col {column or '–'}" if mode == "always" or (mode == "hover" and row) else ""
+        )
+        self._position_label.setText(text)
 
     def unsupported_text(self) -> str:
         counts = self._screen.unsupported.most_common()
@@ -567,12 +569,7 @@ class MainWindow(QMainWindow):
         return "\n".join(f"{count:6} x  {sequence}" for sequence, count in counts)
 
     def _show_unsupported(self) -> None:
-        box = QMessageBox(self)
-        box.setWindowTitle("Unsupported Sequences")
-        box.setText("Sequences of the device that termy ignores:")
-        box.setInformativeText(self.unsupported_text())
-        box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        box.exec()
+        TextDialog("Unsupported Sequences", self.unsupported_text(), self).exec()
 
     def _update_hint(self) -> None:
         self._hint.setText(TERMINAL_HINT if self.terminal.hasFocus() else INPUT_HINT)
@@ -644,6 +641,16 @@ class MainWindow(QMainWindow):
         if self.controller.send(command + LINE_ENDINGS[self.project.line_ending]):
             self.command_panel.accepted(command)
             self._show_recent_commands()
+
+    def _send_from_sidebar(self, command: str) -> None:
+        """What is being typed stays. A command with placeholders has to be filled in first."""
+        if PLACEHOLDER.search(command):
+            self.command_panel.load(command)
+            return
+        if self.controller.send(command + LINE_ENDINGS[self.project.line_ending]):
+            self.command_panel.remember(command)
+            self._show_recent_commands()
+        self.command_panel.input.setFocus()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self.close_playback()

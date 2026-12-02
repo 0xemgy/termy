@@ -34,6 +34,7 @@ class TerminalConfig:
     rows: int = 23
     scrollback: int = 2000
     encoding: str = "utf-8"
+    origin_mode: bool = True  # False: the device's origin mode (DECOM) is ignored
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -292,6 +293,7 @@ def _terminal(r: _Reader) -> TerminalConfig:
         "rows": lambda v: 1 <= v <= 1000,
         "scrollback": lambda v: 0 <= v <= 1_000_000,
         "encoding": _is_encoding,
+        "origin_mode": lambda v: True,
     }
     default = TerminalConfig()
     values = {key: r.get(key, getattr(default, key), check) for key, check in valid.items()}

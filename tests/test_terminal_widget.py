@@ -277,3 +277,11 @@ def test_copy_as_html_without_selection_keeps_the_clipboard(rig: Rig) -> None:
     assert rig.clipboard.text == "kept"
     actions = {a.text(): a for a in rig.widget.context_menu().actions()}
     assert not actions["Copy as HTML"].isEnabled()
+
+
+def test_the_grid_stands_out_from_the_room_around_it(rig: Rig) -> None:
+    image = rig.widget.viewport().grab().toImage()
+    assert rig.left > 4
+    margin = image.pixelColor(1, 1)
+    assert margin != rig.cell_background(1, 0) == terminal_widget._BACKGROUND
+    assert image.pixelColor(image.width() // 2, image.height() - 2) == margin, "below"

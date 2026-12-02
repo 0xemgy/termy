@@ -174,10 +174,10 @@ class CanDetails(QFrame):
 
     def place(self) -> None:
         self.adjustSize()
-        right = self._anchor.mapToGlobal(QPoint(self._anchor.width(), 0))
-        x, y = right.x() - self.width(), right.y() - self.height()
+        corner = self._anchor.mapToGlobal(QPoint(0, 0))
         area = self._anchor.screen().availableGeometry()
-        self.move(max(area.left(), x), max(area.top(), y))
+        x = min(corner.x(), area.right() - self.width())
+        self.move(max(area.left(), x), max(area.top(), corner.y() - self.height()))
 
     def enterEvent(self, event: QEnterEvent) -> None:
         self._hide_timer.stop()
@@ -203,9 +203,9 @@ class CanDetails(QFrame):
         rows = [
             ("Bus state", f"<b>{stats.state.value}</b>"),
             ("Bus load", f"{stats.load:.0%}, peak {stats.peak:.0%}, without error frames and repetitions"),
-            (f"RX {_id(config.rx_id)}", f"{stats.rx_own} received, all identifiers {stats.rx_frames}"),
-            (f"TX {_id(config.tx_id)}", f"{stats.tx_frames} handed to the adapter"),
-            ("", "Whether they arrived is unknown."),
+            (f"TX {_id(config.tx_id)}", f"{stats.tx_frames} handed to the adapter; arrival unknown"),
+            (f"RX {_id(config.rx_id)}", f"{stats.rx_own} received"),
+            ("RX all", f"{stats.rx_frames} received with any identifier"),
             ("Error counters", errors),
             ("Receive overruns", f"{stats.overruns}" + (" (frames were lost)" if stats.overruns else "")),
         ]
@@ -285,9 +285,9 @@ class CanStatus(QWidget):
         self.details.meter.update()
         self.load_label.setText(f"{stats.load:.0%} (peak {stats.peak:.0%})")
         parts = [
-            f"RX {_id(self._config.rx_id)}: {stats.rx_own}",
-            f"TX {_id(self._config.tx_id)}: {stats.tx_frames}",
-            f"all RX: {stats.rx_frames}",
+            f"TX {stats.tx_frames}",
+            f"RX {stats.rx_own}",
+            f"RX all {stats.rx_frames}",
         ]
         if stats.tx_errors is not None or stats.rx_errors is not None:
             parts.append(f"errors {stats.tx_errors or 0}/{stats.rx_errors or 0}")

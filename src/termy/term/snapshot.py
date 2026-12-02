@@ -60,7 +60,7 @@ def dump_state(screen: Screen) -> dict[str, Any]:
     saved = s._saved
     return {
         **dump_snapshot(s),
-        "flags": {name: getattr(s, name) for name in _FLAGS},
+        "flags": {name: getattr(s, name) for name in _FLAGS} | {"ignore_origin": s.ignore_origin},
         "region": [s.top, s.bottom],
         "attrs": list(s.attrs),
         "charsets": list(s.charsets),
@@ -87,6 +87,7 @@ def load_state(screen: Screen, data: dict[str, Any]) -> None:
     s = screen
     for name in _FLAGS:
         setattr(s, name, data["flags"][name])
+    s.ignore_origin = bool(data["flags"].get("ignore_origin", False))  # older recordings don't have it
     s.top, s.bottom = top, bottom
     s.attrs = Attrs(*data["attrs"])
     s.charsets = _charsets(data["charsets"])

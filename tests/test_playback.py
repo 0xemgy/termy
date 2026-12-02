@@ -406,8 +406,9 @@ def test_playback_shows_what_was_seen_and_returns_to_the_live_screen(
     assert window.player is not None
     assert window.controller.state is State.DISCONNECTED
     assert not window.command_panel.isEnabled()
-    assert not window.connection.isEnabled()
+    assert not window.connection.isVisible(), "the playback takes its place"
     assert window.playback_bar.isVisible()
+    assert window.playback_bar.x() < 20
     window.playback_bar.speed.setCurrentIndex(window.playback_bar.speed.count() - 1)
     qtbot.mouseClick(window.playback_bar.play_button, Qt.MouseButton.LeftButton)
     player = window.player
@@ -417,6 +418,7 @@ def test_playback_shows_what_was_seen_and_returns_to_the_live_screen(
     assert window.player is None
     assert window.terminal.model is window._screen
     assert window.command_panel.isEnabled()
+    assert window.connection.isVisible()
     assert not window.playback_bar.isVisible()
 
 
@@ -492,6 +494,31 @@ def test_closing_the_window_finishes_the_recording(window: MainWindow) -> None:
     assert window.controller.recorder is None
     assert window.last_recording is not None
     assert kinds(load_recording(window.last_recording))[0] == "state"
+
+
+def test_ignored_origin_mode_is_replayed(rig: Rig) -> None:
+    rig.device.says(b"\x1b[2;4r\x1b[?6h")
+    rig.start(idle_ms=0)
+    rig.device.says(b"\x1b[1;1Hone")
+    rig.controller.set_ignore_origin(True)
+    rig.controller.set_ignore_origin(True)
+    rig.device.says(b"\x1b[?6h\x1b[1;1Htwo")
+    recording = rig.stop()
+    assert kinds(recording) == ["state", "rx", "state", "rx"]
+    player = Player(recording)
+    player.seek(len(recording.events))
+    assert player.screen.text == rig.screen.text
+    assert [row.strip() for row in rig.screen.text[:2]] == ["two", "one"]
+
+
+def test_states_of_older_recordings_follow_origin_mode(rig: Rig) -> None:
+    rig.start(idle_ms=0)
+    recording = rig.stop()
+    del recording.events[0]["screen"]["flags"]["ignore_origin"]
+    player = Player(recording)
+    player.seek(1)
+    assert player.position == 1
+    assert player.screen.ignore_origin is False
 
 
 # ---------------------------------------------------------------------- example

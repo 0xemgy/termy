@@ -234,10 +234,17 @@ def _add(catalog: Catalog, values: list[str], extra: dict[str, object]) -> str:
     return ""
 
 
+_SEND = 1  # column
+
+
 class CommandBrowser(QWidget):
-    """The catalog by category and the recently used commands. A double click loads one into the input."""
+    """The catalog by category and the recently used commands.
+
+    A double click loads one into the input, a click on Send sends it.
+    """
 
     loaded = Signal(str)
+    send_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -247,9 +254,12 @@ class CommandBrowser(QWidget):
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.refresh)
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Command", "Description"])
-        self.tree.setColumnWidth(0, 170)
+        self.tree.setHeaderLabels(["Command", "", "Shortcut", "Description"])
+        self.tree.setIndentation(12)
+        for column in (0, _SEND, 2):
+            self.tree.header().setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.itemActivated.connect(self._on_activated)
+        self.tree.itemClicked.connect(self._on_clicked)
         layout = QVBoxLayout(self)
         layout.addWidget(self.search)
         layout.addWidget(self.tree)
@@ -264,21 +274,32 @@ class CommandBrowser(QWidget):
     def refresh(self) -> None:
         query = self.search.text().lower()
         self.tree.clear()
-        groups: dict[str, list[tuple[str, str, str]]] = {"Recently used": [(c, c, "") for c in self._recent]}
+        groups: dict[str, list[tuple[str, str, str, str]]] = {
+            "Recently used": [(c, c, "", "") for c in self._recent]
+        }
         for c in self._catalog():
-            groups.setdefault(c.category or "Other", []).append((c.name, c.command, c.description))
+            groups.setdefault(c.category or "Other", []).append(
+                (c.name, c.command, c.shortcut, c.description)
+            )
         for title, rows in groups.items():
             found = [r for r in rows if query in " ".join(r).lower()]
             if not found:
                 continue
             group = QTreeWidgetItem(self.tree, [title])
             group.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            for name, command, description in found:
-                item = QTreeWidgetItem(group, [name, description])
+            for name, command, shortcut, description in found:
+                item = QTreeWidgetItem(group, [name, "▶ Send", shortcut, description])
                 item.setToolTip(0, command)
+                item.setToolTip(_SEND, f"Send: {command}")
                 item.setData(0, Qt.ItemDataRole.UserRole, command)
             group.setExpanded(True)
 
-    def _on_activated(self, item: QTreeWidgetItem) -> None:
-        if command := item.data(0, Qt.ItemDataRole.UserRole):
+    def _on_activated(self, item: QTreeWidgetItem, column: int) -> None:
+        command = item.data(0, Qt.ItemDataRole.UserRole)
+        if command and column != _SEND:
             self.loaded.emit(command)
+
+    def _on_clicked(self, item: QTreeWidgetItem, column: int) -> None:
+        command = item.data(0, Qt.ItemDataRole.UserRole)
+        if command and column == _SEND:
+            self.send_requested.emit(command)

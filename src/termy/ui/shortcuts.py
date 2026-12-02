@@ -11,7 +11,7 @@ INPUT = [
     ("Ctrl+Enter", "Send the line exactly as typed"),
     ("Tab, Shift+Tab", "Complete, next or previous suggestion; next placeholder"),
     ("Esc", "Close the suggestions and restore the typed text"),
-    ("Up, Down", "Previous and next command"),
+    ("Up, Down", "Previous and next command; suggestion, if the list is open"),
     ("Ctrl+R", "Search the history"),
     ("Ctrl+D", "Add the line, or the last command, to the catalog"),
     ("Ctrl+L", "Clear the terminal"),

@@ -83,6 +83,7 @@ class Screen:
         self.reply: Callable[[bytes], None] | None = None  # answers to device queries; None: not answered
         self.bell: Callable[[], None] | None = None
         self.before_clear: Callable[[], None] | None = None  # the device is about to empty the screen
+        self.ignore_origin = False  # change it with `set_ignore_origin`
         self.reset()
 
     def reset(self) -> None:
@@ -94,6 +95,12 @@ class Screen:
         self.x = self.y = 0
         self._soft_reset()
         self._touch(0, self.rows)
+
+    def set_ignore_origin(self, on: bool) -> None:
+        """Positions always count from the first row, whatever the device says about origin mode."""
+        self.ignore_origin = on
+        if on:
+            self.origin = self._saved.origin = False
 
     def _hard_reset(self) -> None:
         """RIS, sent by the device."""
@@ -402,7 +409,7 @@ class Screen:
         if mode == 5:
             self.reverse_screen = on
             self._touch(0, self.rows)
-        elif mode == 6:
+        elif mode == 6 and not self.ignore_origin:
             self.origin = on
             self._move_to(0, 0)
         elif mode == 7:
