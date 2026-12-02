@@ -2,7 +2,8 @@
 
 A VT100 terminal with an integrated command line for embedded devices, over PCAN and TCP/IP. Part of the toolsy suite.
 
-**State:** early development. The terminal works over TCP. Over CAN, only the bus panel exists so far.
+**State:** early development. The terminal and the command line work over TCP. Over CAN, only the bus panel exists so
+far.
 
 ## Requirements
 - Windows, Python 3.10 or newer, [uv](https://docs.astral.sh/uv/).
@@ -17,14 +18,37 @@ uv run termy
 To try it without a device, start the demo device in a second console and press **Connect** in termy:
 ```
 uv run python tools/demo_device.py
+uv run termy examples/demo.termy
 ```
 
+## Project
+A project file (`.termy`, JSON) holds the command catalog, the connection and the line ending. Start termy with one
+(`uv run termy my.termy`); without, it uses `default.termy` in `TERMY_HOME` (default `%LOCALAPPDATA%\termy`).
+termy saves changes by itself. The format is described in `docs/architecture.md` §8. Aliases and descriptions are
+edited in the file for now; there is no dialog yet.
+
+The command history is stored as plain text in `TERMY_HOME`, including passwords.
+
+## Command line
+- **Alias:** `start` sends `motor start`. It only counts as the whole line, or with exactly as many words behind it
+  as its command has placeholders: `di enable 1` sends `digital_in set enable 1`. `start bootloader` is sent as typed.
+- **Placeholders** such as `<name>` have to be filled in before a line is sent. Ctrl+Enter sends any line as typed.
+- Click an entry of the history to load it. Nothing is sent by that, nor by choosing a suggestion.
+
+| Key | Function |
+|---|---|
+| Tab, Shift+Tab | Complete, next or previous suggestion; next placeholder |
+| Esc | Close the suggestions and restore the typed text |
+| Up, Down | Previous and next command |
+| Ctrl+R | Search the history |
+| Ctrl+D | Add the line, or the last command, to the catalog |
+| F1 | All shortcuts |
+
 ## Terminal
-- Enter host and port in the tool bar and press **Connect**. Type commands in the line at the bottom; Enter sends them
-  with the chosen line ending. A command that could not be sent stays in the line.
+- Choose TCP in the tool bar, enter host and port and press **Connect**. Type commands in the line at the
+  bottom; Enter sends them with the chosen line ending. A command that could not be sent stays in the line.
 - Select with the mouse: drag, double-click (word), triple-click (line), Shift+click (extend). A selection stays while
-  the
-  device updates the screen, and copies what is there at that moment.
+  the device updates the screen, and copies what is there at that moment.
 
 | Key | Function |
 |---|---|
@@ -33,14 +57,14 @@ uv run python tools/demo_device.py
 | Ctrl+C, Ctrl+A | Copy the selection, select the screen (in the terminal) |
 
 ## CAN bus panel
-Choose channel and bitrate and press **Connect**. The panel shows:
+Choose CAN in the tool bar, then channel and bitrate, and press **Connect**. Only one connection, TCP or CAN, is possible
+at a time. The panel shows:
 - **Bus state:** OK, bus light, bus heavy, error passive or bus off.
 - **Bus load** with its peak and the last minute. Hover over the curve for single values.
 - **Error counters** of the controller while errors occur, numbers of frames, and receive overruns.
 
 After **bus off**, remove the cause (wiring, termination, bitrate) and press **Reset bus**. termy never resets by
-itself.
-If the reset does not help, unplug the adapter and plug it in again.
+itself. If the reset does not help, unplug the adapter and plug it in again.
 
 ## Known limitations
 - Classic CAN only.

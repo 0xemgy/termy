@@ -56,19 +56,25 @@ root_packages = ["termy"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
-name = "term and can are Qt-free"
+name = "core, term and can are Qt-free"
 type = "forbidden"
-source_modules = ["termy.term", "termy.can"]
+source_modules = ["termy.core", "termy.term", "termy.can"]
 forbidden_modules = ["PySide6"]
 
 [[tool.importlinter.contracts]]
 name = "The terminal knows no transport"
 type = "forbidden"
 source_modules = ["termy.term"]
-forbidden_modules = ["termy.transport", "termy.can", "termy.ui"]
+forbidden_modules = ["termy.transport", "termy.can", "termy.core", "termy.ui"]
 
 [[tool.importlinter.contracts]]
 name = "Transports only know bytes and frames"
 type = "forbidden"
 source_modules = ["termy.transport", "termy.can"]
 forbidden_modules = ["termy.ui", "termy.term"]
+
+[[tool.importlinter.contracts]]
+name = "core knows nobody"
+type = "forbidden"
+source_modules = ["termy.core"]
+forbidden_modules = ["termy.transport", "termy.can", "termy.term", "termy.ui"]

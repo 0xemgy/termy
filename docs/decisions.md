@@ -38,6 +38,7 @@ Statuses:
 | §9.2 optional PCAN nets | Left out | 003 |
 | §9.3 CAN FD | Prepared, not in v1 | 004 |
 | §11 detect lost messages | Not possible with raw framing; only overruns and bus errors | 004 |
+| §6.2 example: `sta` suggests `stop` | Not suggested; `motor stop` doesn't contain `sta` | – |
 | §14.2 recording of dirty regions | Left out; the raw events already contain it | 010 |
 | §14.3 heuristic detection | Left out until a device needs it | 011 |
 | §17 structure, §20 order | Fewer files; different order | 013, 014 |
@@ -273,7 +274,8 @@ Conflicts inside the spec, and how they are resolved:
 
 **Decision**
 - A dockable panel shows bus state, error counters, frame counts, overruns, and the bus load with peak and the last
-  minute. The status bar shows a summary.
+  minute. The status bar shows a summary. Connecting is done in the tool bar, as for TCP, and only one of the two can be
+  connected (user, 2026-12-02).
 - Bus-off is never left automatically. A notice appears, sending is refused, and "Reset bus" reopens the channel.
 - The load is computed, because PCAN-Basic does not report it. The bar changes colour at 70 % and 90 %.
 

@@ -2,33 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 from PySide6.QtCore import QObject, QTimer
 from PySide6.QtNetwork import QAbstractSocket, QTcpSocket
 
+from termy.core.project import TcpConfig
 from termy.transport.base import RxChunk, State, Transport
 
 RECONNECT_MS = 2000
 # Bytes per event-loop turn. Receivers work synchronously, so this limits how long the window is blocked.
 CHUNK = 4096
-
-
-@dataclass(frozen=True)
-class TcpConfig:
-    host: str
-    port: int
-    timeout_ms: int = 5000
-    auto_reconnect: bool = False
-    rx_buffer: int = 65536
-
-    def __post_init__(self) -> None:
-        if not self.host.strip():
-            raise ValueError("host is missing")
-        if not 1 <= self.port <= 65535:
-            raise ValueError(f"port {self.port} is not between 1 and 65535")
-        if self.timeout_ms < 1 or self.rx_buffer < 1:
-            raise ValueError("timeout and receive buffer must be positive")
 
 
 class TcpTransport(Transport):

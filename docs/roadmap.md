@@ -24,27 +24,28 @@ The order differs from spec §20 (ADR-014): a usable slice comes early, so real 
 **Exit:** ADR-001 accepted or replaced; not slower than pyte. **Met:** replaced by ADR-015; faster than pyte in all
 four cases.
 
-## Phase 2 — First usable slice ◐
+## Phase 2 — First usable slice ☑
 - ☑ Terminal widget: painting, cursor, selection, clipboard.
 - ☑ TCP transport, with fragmentation tests.
 - ☑ Plain input line with line endings and clear feedback when disconnected.
 - ☑ `tools/demo_device.py`: menu screen, updating fields, log output.
 
-**Exit:** the user operates the demo device over TCP (pending); a selection survives continuously updating fields (met).
+**Exit:** the user operates the demo device over TCP; a selection survives continuously updating fields. **Met.**
 
-## Phase 3 — Command line ☐
-- ☐ History strip, navigation with unfinished input, Ctrl+R, persistence.
-- ☐ Catalog, aliases, placeholders, completion popup, quick add.
-- ☐ Project file: load, save, validation, migration (one session is enough here).
-- ☐ Shortcut hint bar and F1 overview.
+## Phase 3 — Command line ☑
+- ☑ History strip, navigation with unfinished input, Ctrl+R, persistence.
+- ☑ Catalog, aliases, placeholders, completion popup, quick add.
+- ☑ Project file: load, save, validation, migration (one session is enough here).
+- ☑ Shortcut hint bar and F1 overview.
 
-**Exit:** the spec's example `sta` → `start`, `status`, `stop` works with the keyboard alone; the project survives a
-restart.
+**Exit:** the spec's example works with the keyboard alone; the project survives a restart. **Met**, except that `sta`
+gives `start` and `status`: `stop` (`motor stop`) doesn't contain `sta`. `st` gives all three.
 
 ## Phase 4 — PCAN ◐
 - ☑ Channel enumeration and selection, reader thread, error handling.
 - ☑ Bus status, bus load, bus-off reset by the user (ADR-016).
-- ☐ `CanStreamCodec` (raw) and the CAN transport.
+- ☑ TCP and CAN in one connection bar, mutually exclusive.
+- ☐ `CanStreamCodec` (raw) and the CAN transport. Channel and bitrate in the project file.
 - ☐ Solve open question 1 before commands can be sent.
 - ☐ Discard unacknowledged commands (architecture §4).
 - ☑ Measurements with two adapters ([pcan.md](pcan.md)).
@@ -55,7 +56,9 @@ restart.
 
 ## Phase 5 — Projects and sessions ☐
 - ☐ New, open, save as, recent projects; create, rename, duplicate, delete and switch sessions.
-- ☐ Session dialog, command manager with import/export, command browser, settings dialog.
+- ☐ Session dialog, command manager with import/export, command browser, settings dialog (also the number of
+  history rows, now 4).
+- ☐ Session overrides of the terminal settings, local echo, shortcuts for commands.
 - ☐ Safe switching while connected.
 
 **Exit:** a project with a TCP and a CAN session can be used on a second PC.

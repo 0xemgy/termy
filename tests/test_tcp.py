@@ -6,9 +6,10 @@ import pytest
 from PySide6.QtNetwork import QHostAddress, QTcpServer, QTcpSocket
 from pytestqt.qtbot import QtBot
 
+from termy.core.project import TcpConfig
 from termy.transport import tcp
 from termy.transport.base import State
-from termy.transport.tcp import TcpConfig, TcpTransport
+from termy.transport.tcp import TcpTransport
 
 
 class Device:

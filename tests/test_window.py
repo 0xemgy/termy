@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
 from termy.transport.base import State
-from termy.ui import can_panel
+from termy.ui import connection_bar
 from termy.ui.main_window import MainWindow
 
 DEMO = Path(__file__).parent.parent / "tools" / "demo_device.py"
@@ -34,11 +34,11 @@ def demo_port() -> Iterator[int]:
 
 
 class Window:
-    def __init__(self, qtbot: QtBot, port: int) -> None:
+    def __init__(self, qtbot: QtBot, port: int, project: Path | None = None) -> None:
         self.qtbot = qtbot
-        self.window = MainWindow()
+        self.window = MainWindow(project_path=project)
         qtbot.addWidget(self.window)
-        self.window.port.setValue(port)
+        self.window.connection.port.setValue(port)
         self.window.show()
         self.input = self.window.command_panel.input
         self.feedback = self.window.command_panel.feedback
@@ -48,7 +48,7 @@ class Window:
         return "\n".join(self.window._screen.text)
 
     def connect(self) -> None:
-        self.qtbot.mouseClick(self.window.connect_button, Qt.MouseButton.LeftButton)
+        self.qtbot.mouseClick(self.window.connection.connect_button, Qt.MouseButton.LeftButton)
         self.qtbot.waitUntil(lambda: self.window.controller.state is State.CONNECTED)
         self.qtbot.waitUntil(lambda: "Temperature" in self.text)
 
@@ -59,7 +59,7 @@ class Window:
 
 @pytest.fixture
 def window(qtbot: QtBot, demo_port: int, monkeypatch: pytest.MonkeyPatch) -> Iterator[Window]:
-    monkeypatch.setattr(can_panel, "list_channels", lambda: [])
+    monkeypatch.setattr(connection_bar, "list_channels", lambda: [])
     window = Window(qtbot, demo_port)
     yield window
     window.window.close()
@@ -133,13 +133,82 @@ def test_line_endings(window: Window, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_disconnect_and_connect_again(window: Window) -> None:
     window.connect()
-    window.qtbot.mouseClick(window.window.connect_button, Qt.MouseButton.LeftButton)
+    window.qtbot.mouseClick(window.window.connection.connect_button, Qt.MouseButton.LeftButton)
     assert window.window.controller.state is State.DISCONNECTED
-    assert window.window.connect_button.text() == "Connect"
+    assert window.window.connection.connect_button.text() == "Connect"
     window.connect()
 
 
 def test_invalid_host_is_explained(window: Window) -> None:
-    window.window.host.setText(" ")
-    window.window.connect_button.click()
+    window.window.connection.host.setText(" ")
+    window.window.connection.connect_button.click()
     assert "host" in window.feedback.text()
+
+
+# ---------------------------------------------------------------------- project
+
+
+def test_quick_add_history_and_connection_survive_a_restart(
+    qtbot: QtBot, demo_port: int, monkeypatch: pytest.MonkeyPatch, termy_home: Path
+) -> None:
+    monkeypatch.setattr(connection_bar, "list_channels", lambda: [])
+    first = Window(qtbot, demo_port)
+    first.connect()
+    first.window.command_panel.line_ending.setCurrentText("LF")
+    first.command("digital_in set enable 7")
+    qtbot.waitUntil(lambda: "ok enable = 7" in first.text)
+    qtbot.keyClick(first.input, Qt.Key.Key_D, Qt.KeyboardModifier.ControlModifier)
+    assert "Added to the catalog" in first.feedback.text()
+    qtbot.keyClick(first.input, Qt.Key.Key_D, Qt.KeyboardModifier.ControlModifier)
+    assert "already in the catalog" in first.feedback.text()
+    first.window.close()
+
+    assert (termy_home / "default.termy").exists()
+    second = MainWindow()
+    qtbot.addWidget(second)
+    assert [c.command for c in second.file.project.commands] == ["digital_in set enable 7"]
+    assert second.command_panel.input.history.entries == ["digital_in set enable 7"]
+    assert second.command_panel.line_ending.currentText() == "LF"
+    assert second.connection.port.value() == demo_port
+    second.close()
+
+
+def test_project_settings_are_used(qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(connection_bar, "list_channels", lambda: [])
+    path = tmp_path / "bench.termy"
+    path.write_text(
+        '{"schema": "termy-project", "version": 1, "name": "Bench", "terminal": {"cols": 40, "rows": 10},'
+        '"commands": [{"command": "version", "alias": "v"}]}'
+    )
+    window = MainWindow(project_path=path)
+    qtbot.addWidget(window)
+    assert (window._screen.cols, window._screen.rows) == (40, 10)
+    assert window.windowTitle().startswith("Bench")
+    assert [c.alias for c in window.command_panel.input.catalog()] == ["v"]
+    window.close()
+
+
+@pytest.mark.parametrize(
+    "content", ["no json", '{"schema": "termy-project", "version": 1, "terminal": {"rows": "x"}}']
+)
+def test_bad_project_is_explained_and_not_connected(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str
+) -> None:
+    monkeypatch.setattr(connection_bar, "list_channels", lambda: [])
+    path = tmp_path / "bad.termy"
+    path.write_text(content)
+    window = MainWindow(project_path=path)
+    qtbot.addWidget(window)
+    assert "bad.termy" in window.command_panel.feedback.text()
+    window.connection.connect_button.click()
+    assert "Correct the project file" in window.command_panel.feedback.text()
+    assert window.controller.state is State.DISCONNECTED
+    assert path.read_text() == content
+    window.close()
+
+
+def test_hints_follow_the_focus(window: Window) -> None:
+    window.input.setFocus()
+    window.qtbot.waitUntil(lambda: "Tab complete" in window.window._hint.text())
+    window.window.terminal.setFocus()
+    window.qtbot.waitUntil(lambda: "Ctrl+C copy" in window.window._hint.text())

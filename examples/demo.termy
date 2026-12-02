@@ -1,0 +1,65 @@
+{
+  "schema": "termy-project",
+  "version": 1,
+  "id": "5f0a6c1e-2c57-4b0c-9a0e-7a2f0c3b9d10",
+  "name": "Demo",
+  "description": "Matches tools/demo_device.py",
+  "terminal": {
+    "cols": 80,
+    "rows": 23,
+    "scrollback": 2000,
+    "encoding": "utf-8"
+  },
+  "commands": [
+    {
+      "command": "motor start",
+      "alias": "start",
+      "description": "Start the motor",
+      "category": "Motor"
+    },
+    {
+      "command": "motor stop",
+      "alias": "stop",
+      "description": "Stop the motor",
+      "category": "Motor"
+    },
+    {
+      "command": "status",
+      "description": "Show motor and inputs",
+      "category": "System"
+    },
+    {
+      "command": "version",
+      "description": "Show firmware version",
+      "category": "System"
+    },
+    {
+      "command": "digital_in set <name> <value>",
+      "alias": "di",
+      "description": "Override an input"
+    },
+    {
+      "command": "page main",
+      "category": "Pages"
+    },
+    {
+      "command": "page log",
+      "category": "Pages"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "0e1b7a52-5d0f-4a55-8f8e-3a1f2d6c7b44",
+      "name": "Local",
+      "transport": "tcp",
+      "tcp": {
+        "host": "127.0.0.1",
+        "port": 2323,
+        "timeout_ms": 5000,
+        "auto_reconnect": false,
+        "rx_buffer": 65536
+      },
+      "line_ending": "CRLF"
+    }
+  ]
+}

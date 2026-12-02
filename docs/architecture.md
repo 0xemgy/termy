@@ -4,9 +4,10 @@ Reasons and alternatives are in [decisions.md](decisions.md), the plan and open 
 [roadmap.md](roadmap.md), the requirements in [../spec.md](../spec.md), PCAN facts and measurements in
 [pcan.md](pcan.md), throughput in [performance.md](performance.md).
 
-**Implemented:** `term`, `can/bus_load.py`, `transport`, `ui/can_panel.py`, `ui/terminal_widget.py`, a plain
-`ui/command_panel.py`, `ui/controller.py` without recorder and player, `ui/main_window.py`, the demo device. Everything
-else is the agreed design. Statements marked **(validate)** are not yet confirmed.
+**Implemented:** `term`, `core` without recording and refresh detection, `can/bus_load.py`, `transport`,
+`ui/connection_bar.py`, `ui/can_panel.py`, `ui/terminal_widget.py`, `ui/command_panel.py`, `ui/controller.py` without
+recorder and player, `ui/main_window.py`, the demo device. Everything else is the agreed design. Statements
+marked **(validate)** are not yet confirmed.
 
 ---
 
@@ -38,6 +39,7 @@ src/termy/
         commands.py          Command, placeholders, catalog, resolution
         history.py           command history, navigation, search
         completion.py        ranking of suggestions
+        files.py             termy home, atomic writing
         project.py           Project, Session, validation, migration
         recording.py         .termyrec writer and reader
         refresh.py           refresh detection
@@ -53,8 +55,10 @@ src/termy/
         tcp.py
         pcan.py              channel enumeration, reader thread, bus status
     ui/
-        can_panel.py         CAN connection, bus status, bus load, bus-off reset
+        can_panel.py         bus status, bus load, bus-off reset
+        connection_bar.py    choice of TCP or CAN, its settings, one Connect button
         main_window.py       window, menus, status bar, hint bar
+        shortcuts.py         texts of the hint bar and the F1 overview
         controller.py        SessionController, Player
         terminal_widget.py   painting, selection, clipboard
         command_panel.py     history strip, input line, popup
@@ -66,6 +70,7 @@ tests/  examples/
 | Rule (enforced by import-linter) | Reason |
 |---|---|
 | `core`, `term` and `can` never import Qt | Testable without a GUI |
+| `core` imports no other package of termy | Models that everybody may use |
 | `term` imports neither `transport`, `can` nor `core` | Spec §22.3 and §22.6 |
 | `transport` never imports `ui` or `term` | Transports only know bytes |
 
@@ -76,7 +81,7 @@ Frozen dataclasses with explicit validation. No validation library.
 | Model | Fields |
 |---|---|
 | `RxChunk` | `data: bytes`, `t_ns: int` (monotonic), `frames` (CAN metadata, empty for TCP) |
-| `Command` | `command`, `alias`, `description`, `category`, `shortcut` |
+| `Command` | `command`, `alias`, `description`, `category` (`shortcut`: phase 5) |
 | `TerminalConfig` | `cols=80`, `rows=23`, `scrollback=2000`, `encoding`, font, colours, cursor |
 | `TcpConfig` | `host`, `port`, `timeout_ms`, `auto_reconnect`, `rx_buffer` |
 | `CanConfig` | `channel`, `device_id`, `bitrate`, `tx_id`, `tx_extended`, `rx_id`, `rx_extended` |
@@ -106,6 +111,9 @@ class Transport(QObject):
     def send(self, data: bytes) -> bool: ...  # False: nothing was sent; the reason follows in `error`
 ```
 
+There is **one connection at a time**, TCP or CAN. The transport is chosen in the tool bar and can only be changed while
+disconnected.
+
 `open`/`close` replace the spec's `connect`/`disconnect`, because those names collide with `QObject`.
 
 **TCP**
@@ -116,26 +124,33 @@ class Transport(QObject):
 - Timeout and automatic reconnect (off by default) are settings; their dialog follows in phase 5.
 
 **PCAN** (`PcanChannel`, the base of the CAN transport)
-- python-can's `PcanBus` (ADR-002). One reader thread blocks in `recv`, publishes `BusStats` every 250 ms, and is joined
+- python-can's `PcanBus` (ADR-002). One reader thread blocks in `recv`, publishes `BusStats` every 250 ms, and is
+  joined
   by `close()`.
 - **Status frames are switched off**, because python-can delivers them as data ([pcan.md](pcan.md)).
 - **Error frames** carry the error counters of the controller, but come by the thousand. After the first one they are
   switched off until the next status update.
 - **Bus state** is the PCAN status code. "Error passive" is also derived from a counter of at least 128, because the
   PCAN-USB reports only "heavy" there.
-- **Receive errors:** python-can raises the same exception for bus-off and overrun, so the status decides. An overrun is
+- **Receive errors:** python-can raises the same exception for bus-off and overrun, so the status decides. An
+  overrun is
   counted and reading goes on.
-- **Bus-off** stays until the user resets (ADR-016). Sending is refused meanwhile. Reset closes and reopens the channel,
+- **Bus-off** stays until the user resets (ADR-016). Sending is refused meanwhile. Reset closes and reopens the
+  channel,
   because `CAN_Reset` does not leave bus-off.
-- **Bus load** comes from the exact bit length of received and sent frames (up to 50 per update, extrapolated), averaged
+- **Bus load** comes from the exact bit length of received and sent frames (up to 50 per update, extrapolated),
+  averaged
   over 1 s. Error frames and repetitions are not included.
-- **A lost adapter** is recognised by its status code and closes the channel **(validate: never unplugged in a test)**.
+- **A lost adapter** is recognised by its status code and closes the channel **(validate: never unplugged in a
+  test)**.
 - **Bitrate** is checked against python-can's list, because an unknown value silently becomes 500 kbit/s.
-- **Unacknowledged sends** *(phase 4)*: `send()` succeeding only means "queued". If no device answers, the adapter keeps
+- **Unacknowledged sends** *(phase 4)*: `send()` succeeding only means "queued". If no device answers, the adapter
+  keeps
   retrying and delivers the command **later, as soon as a device appears**. If the status turns from OK to BUSHEAVY
   after
   a send and stays there for 500 ms, termy closes and reopens the channel, which discards the queue, and says that the
-  command was **probably** not received. This is a heuristic: receive errors can raise the same status, and echo frames
+  command was **probably** not received. This is a heuristic: receive errors can raise the same status, and echo
+  frames
   don't help **(validate)**.
 - If queuing fails, e.g. with a full transmit queue, the rest of the command is not sent and the error is shown.
 
@@ -153,7 +168,8 @@ parameter (8 now, 64 for CAN FD later).
   ID and type match. Standard 0x600 and extended 0x600 are different.
 
 **Limits:**
-- Raw framing has no sequence numbers, so **lost messages can't be detected**. Only driver overruns and bus errors can.
+- Raw framing has no sequence numbers, so **lost messages can't be detected**. Only driver overruns and bus errors
+  can.
 - There is no flow control. A device with a small receive buffer may need a pause between frames.
 
 ISO-TP solves both and needs matching firmware. It is added when a device needs it (ADR-004).
@@ -169,7 +185,8 @@ Three layers: **parser** (bytes to actions), **screen** (grid and state), **widg
 - Printable bytes are decoded with the session's encoding: `utf-8` with replacement (default), `latin-1` or `cp437`.
 
 **Screen**
-- Our own grid (ADR-015): two lists per row, characters and attributes. It tracks the rows changed since the last paint.
+- Our own grid (ADR-015): two lists per row, characters and attributes. It tracks the rows changed since the last
+  paint.
 - Every character takes one cell. Wide and combining characters get no special treatment.
 - Lines scrolled off a region that starts in row 1 go to the scrollback.
 - Resizing keeps the content: rows are dropped below the cursor first, then at the top into the scrollback.
@@ -200,12 +217,16 @@ Three layers: **parser** (bytes to actions), **screen** (grid and state), **widg
 - **Placeholders** are part of the command text: `digital_in set <name> <value>`. Completion inserts the text and
   selects the first placeholder; Tab moves to the next one. A command with an unfilled placeholder is not sent.
 - **Alias resolution** is strict (ADR-006). Ctrl+Enter sends the line verbatim.
-- **Completion** inserts the actual command, not the alias, so the input always shows what will be sent.
+- **A command in the catalog wins** over an alias of the same name.
+- **Completion** inserts the actual command, not the alias, so the input always shows what will be sent. With one
+  match
+  there is no popup. The history is searched after the catalog.
 - **Tab and Shift+Tab** put a suggestion into the input. **Enter** sends what the input shows and nothing else.
   **Esc** closes the popup and restores the typed text.
 - **Quick add:** Ctrl+D, or the context menu of a history entry, adds the line to the catalog without a dialog. termy
   can't know whether a command worked, so this stays the user's decision.
-- **History** is per session and stored in termy home, not in the project file (ADR-008).
+- **Ctrl+R** searches the history while typing. Enter takes a hit over, a second Enter sends it.
+- **History** is per session and stored in termy home, not in the project file (ADR-008). It stores what was sent.
 - **Shortcuts** are shown in a one-line hint bar that depends on the focused widget, and in full with F1. F6 focuses
   the input from anywhere.
 
@@ -241,10 +262,15 @@ One JSON file per project, with stable order and indentation, so it can be versi
 ```
 
 - **Missing fields** get their default. **Unknown fields** are kept and written back.
-- **Invalid values** are reported with their path. The session loads but can't connect until it is fixed.
-- **Older versions** are migrated step by step, with a `.bak` before the first save. **Newer versions** open read-only.
+- **Invalid values** are reported with their path and replaced by their default. The project loads but can't connect
+  until the file is corrected. The first save keeps the original as `.bak`.
+- **Older versions** are migrated step by step, also with a `.bak`. **Newer versions** open read-only. A file that is
+  no project at all is never overwritten.
+- termy saves by itself after every change (quick add, connection, line ending). Without an argument it uses
+  `default.termy` in termy home.
 - Saving is atomic (temporary file plus `os.replace`).
-- A name like `PCAN_USBBUS1` can mean another adapter on another PC. If `device_id` is set, the channel is found by it.
+- A name like `PCAN_USBBUS1` can mean another adapter on another PC. If `device_id` is set, the channel is found by
+  it.
 
 Settings use `QSettings` with an INI file in termy home: `TERMY_HOME`, default `%LOCALAPPDATA%\termy` (ADR-009).
 
