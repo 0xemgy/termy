@@ -1,0 +1,283 @@
+# termy — Architecture
+
+Reasons and alternatives are in [decisions.md](decisions.md), the plan and open questions in
+[roadmap.md](roadmap.md), the requirements in [../spec.md](../spec.md), PCAN facts and measurements in
+[pcan.md](pcan.md), throughput in [performance.md](performance.md).
+
+**Implemented:** `term`, `can/bus_load.py`, `transport`, `ui/can_panel.py`, `ui/terminal_widget.py`, a plain
+`ui/command_panel.py`, `ui/controller.py` without recorder and player, `ui/main_window.py`, the demo device. Everything
+else is the agreed design. Statements marked **(validate)** are not yet confirmed.
+
+---
+
+## 1. Overview
+
+termy connects to one device at a time, shows its VT100 output on a character grid, and sends command lines to it.
+
+```
+ TCP ──── TcpTransport (QTcpSocket) ───────┐
+                                           ├── RxChunk ──► SessionController
+ PCAN ─── CanTransport (reader thread) ────┘                 │
+            └ CanStreamCodec                                 ├─ 1. Recorder ────► .termyrec
+                                                             ├─ 2. Terminal (parser + screen) ──► TerminalWidget
+                                                             └─ 3. RefreshDetector ──► snapshot event
+ CommandPanel ── resolve ── encode ── transport.send()
+ Player (.termyrec) ── RX events ──► Terminal
+```
+
+- `SessionController` is the only place where transport, terminal and recorder meet.
+- The recorder sees each chunk **before** the terminal, so a terminal bug can't lose raw data.
+- Playback replaces the transport and feeds the same `Terminal`, so it needs no hardware.
+
+## 2. Modules
+
+```
+src/termy/
+    __main__.py
+    core/                    no Qt
+        commands.py          Command, placeholders, catalog, resolution
+        history.py           command history, navigation, search
+        completion.py        ranking of suggestions
+        project.py           Project, Session, validation, migration
+        recording.py         .termyrec writer and reader
+        refresh.py           refresh detection
+    term/                    no Qt
+        parser.py            byte parser (state machine)
+        screen.py            grid, cursor, modes, scrollback, resize
+        selection.py         selected positions and their text
+    can/                     no Qt
+        bus_load.py          frame length and bus load
+        stream.py            CanStreamCodec: frames <-> bytes
+    transport/
+        base.py              Transport, RxChunk, State
+        tcp.py
+        pcan.py              channel enumeration, reader thread, bus status
+    ui/
+        can_panel.py         CAN connection, bus status, bus load, bus-off reset
+        main_window.py       window, menus, status bar, hint bar
+        controller.py        SessionController, Player
+        terminal_widget.py   painting, selection, clipboard
+        command_panel.py     history strip, input line, popup
+        dialogs.py           session, command manager, settings
+tools/demo_device.py         TCP server that behaves like an ECU with a VT100 screen
+tests/  examples/
+```
+
+| Rule (enforced by import-linter) | Reason |
+|---|---|
+| `core`, `term` and `can` never import Qt | Testable without a GUI |
+| `term` imports neither `transport`, `can` nor `core` | Spec §22.3 and §22.6 |
+| `transport` never imports `ui` or `term` | Transports only know bytes |
+
+## 3. Main data models
+
+Frozen dataclasses with explicit validation. No validation library.
+
+| Model | Fields |
+|---|---|
+| `RxChunk` | `data: bytes`, `t_ns: int` (monotonic), `frames` (CAN metadata, empty for TCP) |
+| `Command` | `command`, `alias`, `description`, `category`, `shortcut` |
+| `TerminalConfig` | `cols=80`, `rows=23`, `scrollback=2000`, `encoding`, font, colours, cursor |
+| `TcpConfig` | `host`, `port`, `timeout_ms`, `auto_reconnect`, `rx_buffer` |
+| `CanConfig` | `channel`, `device_id`, `bitrate`, `tx_id`, `tx_extended`, `rx_id`, `rx_extended` |
+| `Session` | `id` (UUID), `name`, `transport`, `tcp` or `can`, `terminal` overrides, `line_ending`, `local_echo`, `commands` |
+| `Project` | `schema`, `version`, `id`, `name`, `description`, `terminal`, `commands`, `sessions`, `default_session` |
+| `Snapshot` | time, reason, size, cursor, rows as runs of (text, attributes) |
+
+Session commands extend the project catalog and override an entry with the same alias or command. Runtime state
+(socket, connection state, statistics) lives only in `SessionController` and is never persisted.
+
+## 4. Transport interface
+
+```python
+class State(Enum):
+    DISCONNECTED = auto()
+    CONNECTING = auto()
+    CONNECTED = auto()
+
+
+class Transport(QObject):
+    received = Signal(object)  # RxChunk
+    state_changed = Signal(object)  # State
+    error = Signal(str)  # readable text
+
+    def open(self) -> None: ...
+    def close(self) -> None: ...
+    def send(self, data: bytes) -> bool: ...  # False: nothing was sent; the reason follows in `error`
+```
+
+`open`/`close` replace the spec's `connect`/`disconnect`, because those names collide with `QObject`.
+
+**TCP**
+- `QTcpSocket` in the GUI thread.
+- `setReadBufferSize` gives real back-pressure. If the terminal is slower than the device, TCP flow control slows the
+  device down and nothing is lost.
+- Data that arrived before the device closed the connection is still delivered.
+- Timeout and automatic reconnect (off by default) are settings; their dialog follows in phase 5.
+
+**PCAN** (`PcanChannel`, the base of the CAN transport)
+- python-can's `PcanBus` (ADR-002). One reader thread blocks in `recv`, publishes `BusStats` every 250 ms, and is joined
+  by `close()`.
+- **Status frames are switched off**, because python-can delivers them as data ([pcan.md](pcan.md)).
+- **Error frames** carry the error counters of the controller, but come by the thousand. After the first one they are
+  switched off until the next status update.
+- **Bus state** is the PCAN status code. "Error passive" is also derived from a counter of at least 128, because the
+  PCAN-USB reports only "heavy" there.
+- **Receive errors:** python-can raises the same exception for bus-off and overrun, so the status decides. An overrun is
+  counted and reading goes on.
+- **Bus-off** stays until the user resets (ADR-016). Sending is refused meanwhile. Reset closes and reopens the channel,
+  because `CAN_Reset` does not leave bus-off.
+- **Bus load** comes from the exact bit length of received and sent frames (up to 50 per update, extrapolated), averaged
+  over 1 s. Error frames and repetitions are not included.
+- **A lost adapter** is recognised by its status code and closes the channel **(validate: never unplugged in a test)**.
+- **Bitrate** is checked against python-can's list, because an unknown value silently becomes 500 kbit/s.
+- **Unacknowledged sends** *(phase 4)*: `send()` succeeding only means "queued". If no device answers, the adapter keeps
+  retrying and delivers the command **later, as soon as a device appears**. If the status turns from OK to BUSHEAVY
+  after
+  a send and stays there for 500 ms, termy closes and reopens the channel, which discards the queue, and says that the
+  command was **probably** not received. This is a heuristic: receive errors can raise the same status, and echo frames
+  don't help **(validate)**.
+- If queuing fails, e.g. with a full transmit queue, the rest of the command is not sent and the error is shown.
+
+## 5. CAN stream adapter
+
+`CanStreamCodec` is pure Python: `decode(frame) -> bytes` and `encode(bytes) -> list[frame]`. The maximum payload is a
+parameter (8 now, 64 for CAN FD later).
+
+**Raw framing, the only one in v1:**
+- **RX:** the payloads of all data frames with `rx_id` are concatenated in arrival order. Remote and error frames are
+  ignored.
+- **TX:** the bytes are cut into frames of up to 8 B with `tx_id`. The DLC is the actual length, without padding: two
+  bytes give a 2-byte frame.
+- **Identifiers:** RX and TX are each standard or extended, independently. A frame belongs to the stream only if both
+  ID and type match. Standard 0x600 and extended 0x600 are different.
+
+**Limits:**
+- Raw framing has no sequence numbers, so **lost messages can't be detected**. Only driver overruns and bus errors can.
+- There is no flow control. A device with a small receive buffer may need a pause between frames.
+
+ISO-TP solves both and needs matching firmware. It is added when a device needs it (ADR-004).
+
+## 6. Terminal
+
+Three layers: **parser** (bytes to actions), **screen** (grid and state), **widget** (painting and selection).
+
+**Parser**
+- Our own state machine: ground, escape, CSI, OSC, DCS, ignore. It works on bytes and keeps its state between chunks.
+- Unknown sequences are consumed completely and counted, so they never appear as text.
+- CAN, SUB and ESC abort a running sequence. Parameters are limited in number and size.
+- Printable bytes are decoded with the session's encoding: `utf-8` with replacement (default), `latin-1` or `cp437`.
+
+**Screen**
+- Our own grid (ADR-015): two lists per row, characters and attributes. It tracks the rows changed since the last paint.
+- Every character takes one cell. Wide and combining characters get no special treatment.
+- Lines scrolled off a region that starts in row 1 go to the scrollback.
+- Resizing keeps the content: rows are dropped below the cursor first, then at the top into the scrollback.
+- A device can't change the size (132-column mode is ignored).
+- An unterminated string (OSC, DCS) ends after 4096 bytes.
+
+| Supported | Not supported, consumed silently |
+|---|---|
+| CR, LF, VT, FF, BS, TAB, BEL, SO/SI | DCS, APC, PM and SOS strings |
+| CUU/CUD/CUF/CUB, CNL/CPL, CHA, VPA, CUP/HVP | Mouse and bracketed-paste modes |
+| ED, EL, ECH, ICH, DCH, IL, DL, SU, SD | Graphics such as sixel |
+| DECSTBM, DECSC/DECRC, CSI s/u, IND, RI, NEL, RIS | Window operations; OSC except the title |
+| DECTCEM, DECAWM, DECOM, DECSCNM, IRM, LNM, DECSTR, tab stops | Alternate screen (on demand) |
+| SGR: 16 colours, bright, 256, RGB, bold, italic, underline, reverse | Double-width/height lines, blink |
+| DEC line drawing | Replies to DSR and DA, unless switched on (ADR-007) |
+
+**Widget**
+- Cells have a fixed size and the grid never depends on the window. A larger window shows a margin, a smaller one
+  scroll bars.
+- Painting happens at most every 16 ms and only for dirty rows.
+- A flood of data can't freeze the window: the TCP transport delivers at most 4096 bytes per event-loop turn.
+- Lines have absolute numbers that stay the same when they scroll. View and selection use them. Limit: if a region
+  scrolls into the scrollback, the rows below that region change their number and a selection there moves.
+- Selection: ADR-012.
+
+## 7. Commands
+
+- **Placeholders** are part of the command text: `digital_in set <name> <value>`. Completion inserts the text and
+  selects the first placeholder; Tab moves to the next one. A command with an unfilled placeholder is not sent.
+- **Alias resolution** is strict (ADR-006). Ctrl+Enter sends the line verbatim.
+- **Completion** inserts the actual command, not the alias, so the input always shows what will be sent.
+- **Tab and Shift+Tab** put a suggestion into the input. **Enter** sends what the input shows and nothing else.
+  **Esc** closes the popup and restores the typed text.
+- **Quick add:** Ctrl+D, or the context menu of a history entry, adds the line to the catalog without a dialog. termy
+  can't know whether a command worked, so this stays the user's decision.
+- **History** is per session and stored in termy home, not in the project file (ADR-008).
+- **Shortcuts** are shown in a one-line hint bar that depends on the focused widget, and in full with F1. F6 focuses
+  the input from anywhere.
+
+## 8. Project file (`.termy`)
+
+One JSON file per project, with stable order and indentation, so it can be versioned in git.
+
+```json
+{
+  "schema": "termy-project",
+  "version": 1,
+  "id": "0b0f3c9e-6a0e-4a43-9a52-3d1f3f6c5a11",
+  "name": "Motor ECU",
+  "terminal": { "cols": 80, "rows": 23 },
+  "commands": [
+    { "command": "motor start", "alias": "start", "category": "Motor" },
+    { "command": "digital_in set <name> <value>" }
+  ],
+  "sessions": [
+    {
+      "id": "7c5f5d1e-90a4-4f0e-8c9b-1b8d6a7b1a02",
+      "name": "Bench",
+      "transport": "can",
+      "can": {
+        "channel": "PCAN_USBBUS1", "bitrate": 500000,
+        "tx_id": "0x600", "rx_id": "0x18DA10F1", "rx_extended": true
+      },
+      "line_ending": "CRLF"
+    }
+  ],
+  "default_session": "7c5f5d1e-90a4-4f0e-8c9b-1b8d6a7b1a02"
+}
+```
+
+- **Missing fields** get their default. **Unknown fields** are kept and written back.
+- **Invalid values** are reported with their path. The session loads but can't connect until it is fixed.
+- **Older versions** are migrated step by step, with a `.bak` before the first save. **Newer versions** open read-only.
+- Saving is atomic (temporary file plus `os.replace`).
+- A name like `PCAN_USBBUS1` can mean another adapter on another PC. If `device_id` is set, the channel is found by it.
+
+Settings use `QSettings` with an INI file in termy home: `TERMY_HOME`, default `%LOCALAPPDATA%\termy` (ADR-009).
+
+## 9. Recording (`.termyrec`)
+
+JSON Lines: one header, then one event per line, written from the start and flushed every second. After a crash of
+termy, at most the last second is missing.
+
+```
+{"schema":"termy-rec","version":1,"started":"2026-12-02T09:14:03Z","session":{...},"terminal":{"cols":80,"rows":23}}
+{"t":1532000,"e":"rx","d":"\u001b[2J\u001b[1;1HMotor","can":[["0x601",183.0021,"1b5b324a1b5b313b"],...]}
+{"t":2210455,"e":"tx","d":"motor start\r\n"}
+{"t":2950000,"e":"snap","why":"idle","screen":{...}}
+```
+
+- `t` is nanoseconds since the start (monotonic). `d` maps each byte to the code point of the same value (latin-1),
+  which is lossless and readable.
+- Events: `rx`, `tx`, `snap`, `resize`, `clear` (local), `echo`, `pause`, `resume`, `state`. Everything that changes
+  the screen is recorded; otherwise playback would differ from what the user saw.
+- **Playback** replays `rx`, `resize`, `clear` and `echo`. Speed only changes the timer. Stepping goes event by event.
+- **Snapshots** are shown directly from the file. Continuing playback from one replays from the start without delays.
+
+**Refresh detection** (ADR-011) creates snapshots manually, after idle time, on a configured marker sequence, and
+**just before** a clear-screen. They are labelled as detected, never as complete.
+
+## 10. Risks
+
+| Risk | Answer |
+|---|---|
+| A command reaches the device much later than sent, because the adapter keeps retrying, also during bus-off | Discard by reopening and tell the user (§4); must be solved before commands can be sent |
+| Reset does not free every adapter from bus-off | Open question 1 of the roadmap; re-plugging |
+| python-can hides PCAN details (error codes, status frames, bitrate fallback) | Handled in §4; replacing it with PEAK's binding stays possible |
+| Unplugging and the real device are untested | python-can's `virtual` bus in tests; hardware checklist in phase 4 |
+| Fast TCP data overloads the parser | Time budget and back-pressure |
+| Another PCAN-Basic program owns the channel | Shown as occupied in the channel list; clear error on connect |
+| Long recordings are slow to fast-forward | Snapshots display without replay; optimise only if it hurts in practice |

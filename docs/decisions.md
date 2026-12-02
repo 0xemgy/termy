@@ -1,0 +1,286 @@
+# Architecture Decision Records
+
+Format: each ADR has a status, the decision, the reasons and, where useful, alternatives and consequences.
+Statuses:
+- **Accepted**: agreed and binding.
+- **Proposed**: waiting for the user's review or a validation step.
+- **Superseded**: replaced by a later ADR. Superseded ADRs are kept, never deleted.
+
+
+| ADR | Title | Status |
+|---|---|---|
+| 001 | Own byte parser, grid from `pyte.Screen` | Superseded by 015 |
+| 002 | python-can for PCAN | Accepted |
+| 003 | No PCAN net support | Accepted |
+| 004 | Raw CAN framing only, behind a codec | Accepted |
+| 005 | One process, one reader thread for CAN | Accepted |
+| 006 | Strict alias resolution; completion inserts the actual command | Accepted |
+| 007 | The terminal is display-only; device queries are not answered by default | Accepted |
+| 008 | One JSON file per project; machine state stays outside | Accepted |
+| 009 | QSettings as INI in termy home | Accepted |
+| 010 | Recording as JSON Lines, raw events first | Accepted |
+| 011 | Four refresh detectors instead of five | Accepted |
+| 012 | A selection belongs to positions, not to content | Accepted |
+| 013 | One package, plotty's tooling | Accepted |
+| 014 | Vertical slices instead of the spec's stage order | Accepted |
+| 015 | Own screen as well, no pyte | Accepted |
+| 016 | Bus status, bus load and bus-off reset by the user | Accepted; one point open |
+
+## Deviations from the spec
+
+| Spec | Deviation | ADR |
+|---|---|---|
+| §3.3 prefer a package | Own parser and screen | 015 |
+| §4 preserve spaces | Trailing blanks of a line are trimmed when copying | 012 |
+| §5.4, §6.2 alias handling | Stricter, so a device command is never altered | 006 |
+| §6, §7 placeholders "for future extensibility" | In v1, because §5.1 asks for them | 006 |
+| §8 `connect`/`disconnect` | Named `open`/`close`; the names collide with `QObject` | – |
+| §9.2 optional PCAN nets | Left out | 003 |
+| §9.3 CAN FD | Prepared, not in v1 | 004 |
+| §11 detect lost messages | Not possible with raw framing; only overruns and bus errors | 004 |
+| §14.2 recording of dirty regions | Left out; the raw events already contain it | 010 |
+| §14.3 heuristic detection | Left out until a device needs it | 011 |
+| §17 structure, §20 order | Fewer files; different order | 013, 014 |
+
+Conflicts inside the spec, and how they are resolved:
+- **§7 "Enter executes the selected command" and §5.4 "do not execute commands when selecting suggestions":** Tab puts
+  the suggestion into the input; Enter sends what the input shows.
+- **§5.4 "resolve an alias" and "allow sending arbitrary commands":** strict resolution, and Ctrl+Enter sends verbatim
+  (ADR-006).
+
+---
+
+## ADR-001: Own byte parser, grid from `pyte.Screen`
+**Status:** Superseded by ADR-015, 2026-12-02.
+
+**Decision**
+- Write our own parser (estimated 250 lines) and use a subclass of `pyte.Screen` as the grid.
+
+**Why**
+- pyte is the established package; a web search showed no better maintained alternative. Except for resizing, its grid
+  passed our probes. Its parser did not (pyte 0.8.2, measured):
+
+| Input | Result in pyte |
+|---|---|
+| `ESC[;;;;H`, `ESC[1;2P`, `ESC[1;2;3r`, `ESC[?3;4n` | `TypeError`; the rest of the chunk is not processed |
+| ESC inside a CSI sequence | The second sequence is printed as text |
+| DCS and APC strings, `ESC[!p`, `ESC[=c`, `ESC[38:5:1m` | Partly printed as text |
+| `ESC[2S`, `ESC[1T`, `ESC[s`/`ESC[u`, `ESC[?1049h` | Ignored |
+| Resize to fewer rows | The cursor can stay outside the grid |
+
+- Garbage on the screen and lost data violate spec §3.3. The parser is one closed loop and can't be repaired by
+  subclassing, whereas the missing grid functions can.
+
+**Alternatives**
+- pyte as is: rejected, see the table.
+- Everything ourselves: repeats the half that works. It remains the fallback if the subclass gets awkward.
+- pyavt (bindings to asciinema's avt): its README says it has no automated tests yet.
+
+## ADR-002: python-can for PCAN
+**Status:** Accepted, 2026-12-02.
+
+**Decision**
+- Use python-can 4.x instead of PEAK's `PCANBasic.py` directly.
+
+**Why**
+- It contains PEAK's binding, waits on Windows events instead of polling, and enumerates through
+  `PCAN_ATTACHED_CHANNELS`.
+- Its `virtual` bus allows realistic tests without hardware or hand-written mocks.
+- Tested with two adapters on 2026-12-02 ([pcan.md](pcan.md)): content, IDs, order and throughput are correct.
+
+**Consequences**
+- Three small extra dependencies.
+- Four weaknesses were found on hardware. They need workarounds (architecture §4): status messages arrive as data,
+  error frames flood the reader, an unknown bitrate silently becomes 500 kbit/s, and errors carry text instead of a
+  code. Switching the frames off uses python-can's internal `m_objPCANBasic`.
+- If the workarounds grow, use python-can's bundled PEAK binding directly. Only `transport/pcan.py` changes.
+
+## ADR-003: No PCAN net support
+**Status:** Accepted, 2026-12-02. Spec §9.2 and §22.4 make nets optional.
+
+**Decision**
+- Channels only. No net selection and no capability layer for it.
+
+**Why**
+- `PCANBasic.dll` 4.7.1.818 exports no net function: `CAN_ConnectToNet`, `CAN_RegisterNet`, `CAN_RegisterClient` and
+  `CAN_GetNetParam` are missing (measured). Those names occur only as strings inside the DLL.
+- PEAK forum posts say that shared hardware access belongs to the PCAN-Developer package and that PCAN-Basic allows one
+  application per channel. Only search excerpts were read, not the full threads:
+  [How to connect to a net](https://forum.peak-system.com/viewtopic.php?p=2893),
+  [PCAN USB always in use](https://forum.peak-system.com/viewtopic.php?p=18179).
+- A capability layer for something this API doesn't have is dead code.
+
+## ADR-004: Raw CAN framing only, behind a codec
+**Status:** Accepted, 2026-12-02 (user).
+
+**Decision**
+- Raw framing: the payload bytes are the stream, up to 8 per frame, and the DLC is the real length (no padding).
+- RX and TX identifiers are configurable, each standard or extended.
+- CAN FD is not needed yet; ISO-TP follows when a device needs it.
+
+**Why**
+- The user confirmed that this is how the device works, so nothing has to be invented.
+- The codec is a pure class, so a second framing changes nothing else.
+
+**Consequences**
+- No loss detection beyond driver overruns and bus errors.
+
+## ADR-005: One process, one reader thread for CAN
+**Status:** Accepted, 2026-12-02.
+
+**Decision**
+- TCP runs in the Qt event loop. CAN has one blocking reader thread. There is no engine process as in plotty.
+
+**Why**
+- CAN delivers at most about 72 kB/s, over 100 times less than plotty's 10 MB/s. A process would add IPC for nothing.
+- The recorder writes small buffered lines and needs no thread of its own **(validate in phase 6)**.
+
+## ADR-006: Strict alias resolution; completion inserts the actual command
+**Status:** Accepted, 2026-12-02.
+
+**Decision**
+- An alias is one word. It is resolved only if it is the whole line, or if it is followed by exactly as many arguments
+  as its command has placeholders.
+- Completion inserts the actual command. Ctrl+Enter sends the line verbatim.
+- Placeholders are written in the command text (`<name>`). A line with unfilled placeholders is not sent.
+
+**Why**
+- Replacing the first word whenever it matches would turn the device command `start bootloader` into
+  `motor start bootloader`. Sending an ECU something the user didn't type is the worst failure here.
+
+## ADR-007: The terminal is display-only; device queries are not answered by default
+**Status:** Accepted, 2026-12-02. The user confirmed that the device reads only whole lines.
+
+**Decision**
+- Keys go to the input line, never directly to the device.
+- Replies to DSR and DA queries are a session option, off by default.
+- Local echo writes into the grid and is off by default. The history strip already shows what was sent.
+
+**Why**
+- The spec describes a line-oriented tool. Unrequested bytes could disturb a simple ECU parser, and an echo at the
+  cursor damages a screen that the device draws itself.
+
+## ADR-008: One JSON file per project; machine state stays outside
+**Status:** Accepted, 2026-12-02.
+
+**Decision**
+- One `.termy` JSON file with catalog and sessions. Projects and sessions have UUIDs.
+- Command history and the last used session are in termy home, keyed by those UUIDs.
+
+**Why**
+- The standard library can write JSON but not TOML. The project can be shared through git without history noise.
+- With UUIDs, a renamed session keeps its history.
+
+## ADR-009: QSettings as INI in termy home
+**Status:** Accepted, 2026-12-02.
+
+**Decision**
+- `QSettings` with `IniFormat` in `TERMY_HOME`, default `%LOCALAPPDATA%\termy`.
+
+**Why**
+- The spec asks for QSettings, and plotty's ADR-014 for folders that can be overridden. An INI file satisfies both and
+  stays out of the registry.
+
+## ADR-010: Recording as JSON Lines, raw events first
+**Status:** Accepted, 2026-12-02.
+
+**Decision**
+- Append-only JSON Lines, with bytes stored as latin-1 text. Snapshots are extra events.
+- Local clear, resize and echo are events too.
+
+**Why**
+- Readable, searchable, crash-safe, and no binary format to maintain.
+- The screen follows from the raw events, so recording dirty regions would store the same thing twice.
+
+**Alternatives**
+- SQLite: queries aren't needed. A binary format: not needed at these rates.
+
+## ADR-011: Four refresh detectors instead of five
+**Status:** Accepted, 2026-12-02.
+
+**Decision**
+- Manual, idle, marker, and "before clear-screen". The heuristic one is left out.
+
+**Why**
+- "Likely full-screen redraw" has no testable definition without real device data.
+- A snapshot right before the clear shows the finished previous screen. One right after it would be empty.
+
+## ADR-012: A selection belongs to positions, not to content
+**Status:** Accepted, 2026-12-02.
+
+**Decision**
+- A selection marks positions in the buffer and moves along when lines scroll into the scrollback. Copy reads the text
+  that is under it at that moment.
+- It survives device writes and device clears. It ends on resize, local clear, a new click, or when its lines leave the
+  scrollback.
+- Trailing blanks of a line are trimmed when copying; all other spaces are kept.
+
+**Why**
+- Devices that redraw twice a second would otherwise make selecting impossible. What is highlighted is what is copied.
+- The grid doesn't reliably tell written blanks from erased ones, and 80-column padding is a nuisance when pasting.
+
+## ADR-013: One package, plotty's tooling
+**Status:** Accepted, 2026-12-02.
+
+**Decision**
+- `src/termy`, uv, ruff (line length 110), pyright, pytest with pytest-qt, import-linter. Python 3.10+ as in the spec;
+  development on 3.14.
+- Runtime dependencies: PySide6-Essentials, python-can.
+- About 16 source files instead of the spec's 30 or so.
+
+**Why**
+- Same workflow as plotty. The user confirmed that termy follows the toolsy suite. PySide6 6.12
+  supports Python 3.10 to 3.15, so the spec's minimum costs nothing.
+
+## ADR-014: Vertical slices instead of the spec's stage order
+**Status:** Accepted, 2026-12-02.
+
+**Decision**
+- Widget, TCP and input line come together in phase 2. The project file comes with the catalog in phase 3.
+
+**Why**
+- In the spec's order nothing can be operated before stage 6, and the catalog is persisted (stage 5) before the project
+  format exists (stage 9).
+
+## ADR-015: Own screen as well, no pyte
+**Status:** Accepted, 2026-12-02 (user). Supersedes ADR-001.
+
+**Decision**
+- `term/screen.py` implements the grid itself. pyte and its dependency wcwidth are not used.
+
+**Why**
+- ADR-001 named this as the fallback. The grid of pyte 0.8.2 turned out to be wrong in these cases (measured):
+
+| Case | Result in pyte |
+|---|---|
+| Cursor up above, or down below, a scroll region | Jumps into the region; a status line outside it gets destroyed |
+| Line feed below a scroll region | Jumps into the region |
+| Delete line with a blank row below | The line is not deleted |
+| Insert character at the right edge | A stray cell remains outside the grid and appears after widening |
+| Erase line at a pending wrap | The last column is not erased |
+| ESC 7 repeated | Grows without limit; ESC 8 restores an older position |
+| `ESC[?3h` | The device changes the width to 132 columns |
+| RGB value above 255 | Invalid colour |
+
+- A subclass would have overridden most of the methods.
+
+**Consequences**
+- About 600 lines of our own (parser and screen), covered by property tests.
+- Wide and combining characters are not supported.
+
+## ADR-016: Bus status, bus load and bus-off reset by the user
+**Status:** Accepted, 2026-12-02 (user request: like PCAN-Explorer and PCAN-View). One point is open.
+
+**Decision**
+- A dockable panel shows bus state, error counters, frame counts, overruns, and the bus load with peak and the last
+  minute. The status bar shows a summary.
+- Bus-off is never left automatically. A notice appears, sending is refused, and "Reset bus" reopens the channel.
+- The load is computed, because PCAN-Basic does not report it. The bar changes colour at 70 % and 90 %.
+
+**Why**
+- Only the user knows whether the cause is gone.
+
+**Open**
+- The controller recovers before the user resets and then sends the waiting frames ([pcan.md](pcan.md)). Closing the
+  channel at bus-off prevents that, but one adapter could not be reset afterwards. To be decided before commands can be
+  sent (roadmap, open question 1).

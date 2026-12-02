@@ -1,0 +1,299 @@
+"""PCAN channels: enumeration, reading, bus status and bus-off reset.
+
+The behaviour of PCAN-Basic and python-can that this module relies on was measured; see docs/pcan.md.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from enum import Enum
+from typing import Any, Protocol
+
+import can
+from can.interfaces.pcan import basic
+from can.interfaces.pcan.basic import PCAN_BITRATES
+from can.interfaces.pcan.pcan import PcanBus
+from PySide6.QtCore import QObject, Signal
+
+from termy.can.bus_load import BusLoad
+
+log = logging.getLogger(__name__)
+
+TICK = 0.25  # s between two status updates
+BITRATES = tuple(sorted(PCAN_BITRATES, reverse=True))
+
+_OVERRUN = 0x02 | 0x40  # controller or queue was read too late
+_BUS_LIGHT, _BUS_HEAVY, _BUS_OFF, _BUS_PASSIVE = 0x04, 0x08, 0x10, 0x40000
+_LOST = 0x1C00 | 0x4000000  # invalid handle or hardware, not initialized
+_PASSIVE_LIMIT = 128
+_ERRORS_KEPT = 2.0  # s after which error counters without a new error frame are no longer shown
+
+
+@dataclass(frozen=True)
+class ChannelInfo:
+    channel: str  # e.g. PCAN_USBBUS1
+    name: str
+    device_id: int
+    available: bool  # False: another PCAN-Basic program uses it
+
+
+def list_channels() -> list[ChannelInfo]:
+    """The connected PCAN channels; empty without adapter or driver."""
+    try:
+        found: Any = can.detect_available_configs("pcan")
+    except Exception:  # python-can raises various types, e.g. for channel types it doesn't know
+        log.exception("PCAN channels could not be listed")
+        return []
+    occupied = basic.PCAN_CHANNEL_OCCUPIED
+    return [
+        ChannelInfo(c["channel"], c["device_name"], c["device_id"], c["channel_condition"] != occupied)
+        for c in found
+    ]
+
+
+class BusState(Enum):
+    OK = "OK"
+    LIGHT = "Bus light"
+    HEAVY = "Bus heavy"
+    PASSIVE = "Error passive"
+    OFF = "Bus off"
+
+
+@dataclass(frozen=True)
+class BusStats:
+    state: BusState = BusState.OK
+    load: float = 0.0  # 0 to 1
+    peak: float = 0.0  # highest load since connecting or the last reset
+    rx_frames: int = 0
+    tx_frames: int = 0  # queued; PCAN-Basic doesn't tell whether they were acknowledged
+    tx_errors: int | None = None  # error counters of the controller; None: no recent error frame
+    rx_errors: int | None = None
+    overruns: int = 0  # receive overruns: frames were lost
+
+
+class Device(Protocol):
+    """What PcanChannel needs of an opened channel. Replaced in tests."""
+
+    def recv(self, timeout: float) -> can.Message | None: ...
+
+    def send(self, msg: can.Message) -> None: ...
+
+    def status(self) -> int: ...
+
+    def set_error_frames(self, on: bool) -> None: ...
+
+    def close(self) -> None: ...
+
+
+class PcanDevice:
+    def __init__(self, channel: str, bitrate: int) -> None:
+        if bitrate not in PCAN_BITRATES:  # python-can would silently use 500 kbit/s
+            raise ValueError(f"{bitrate} bit/s is not supported by PCAN")
+        self._bus = PcanBus(channel=channel, bitrate=bitrate)
+        # Status messages would arrive as data frames.
+        self._set(basic.PCAN_ALLOW_STATUS_FRAMES, False)
+
+    def _set(self, parameter: object, on: bool) -> None:
+        value = basic.PCAN_PARAMETER_ON if on else basic.PCAN_PARAMETER_OFF
+        self._bus.m_objPCANBasic.SetValue(self._bus.m_PcanHandle, parameter, value)
+
+    def recv(self, timeout: float) -> can.Message | None:
+        return self._bus.recv(timeout)
+
+    def send(self, msg: can.Message) -> None:
+        self._bus.send(msg)
+
+    def status(self) -> int:
+        code = self._bus.status()
+        return int(getattr(code, "value", code))
+
+    def set_error_frames(self, on: bool) -> None:
+        self._set(basic.PCAN_ALLOW_ERROR_FRAMES, on)
+
+    def close(self) -> None:
+        self._bus.shutdown()
+
+
+class PcanChannel(QObject):
+    """One PCAN channel. A thread reads it until `close`.
+
+    Error frames carry the error counters, but an unacknowledged frame causes thousands per second. After
+    the first one they are switched off until the next tick.
+
+    At bus-off the channel stays open and refuses to send until the user resets. The controller itself may
+    recover earlier and then sends the frames that were already queued (docs/pcan.md).
+    """
+
+    opened = Signal()
+    closed = Signal(str)  # reason; empty if closed by `close`
+    stats = Signal(object)  # BusStats, every TICK
+    was_reset = Signal()
+
+    def __init__(
+        self, open_device: Callable[[str, int], Device] = PcanDevice, parent: QObject | None = None
+    ) -> None:
+        super().__init__(parent)
+        self._open_device = open_device
+        self._lock = threading.Lock()  # protects _device, _stats and _load
+        self._device: Device | None = None
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._reset = threading.Event()
+        self._stats = BusStats()
+
+    def open(self, channel: str, bitrate: int) -> None:
+        """Returns at once; `opened` or `closed` follows."""
+        if self._thread and self._thread.is_alive():
+            raise RuntimeError("the channel is already open")
+        self._stop.clear()
+        self._reset.clear()
+        self._thread = threading.Thread(
+            target=self._run, args=(channel, bitrate), name=f"pcan {channel}", daemon=True
+        )
+        self._thread.start()
+
+    def close(self) -> None:
+        """Wait until the channel is released."""
+        self._stop.set()
+        if self._thread:
+            self._thread.join()
+            self._thread = None
+
+    def reset(self) -> None:
+        """Leave bus-off by reopening the channel; CAN_Reset is not enough. Discards frames not yet sent."""
+        self._reset.set()
+
+    def send(self, msg: can.Message) -> str:
+        """Queue a frame. Returns an error text, or "" if it was queued (not: received by anyone)."""
+        with self._lock:
+            if self._device is None:
+                return "not connected"
+            if self._stats.state is BusState.OFF:
+                return "bus off"
+            try:
+                self._device.send(msg)
+            except can.CanError as e:
+                return str(e)
+            self._stats = replace(self._stats, tx_frames=self._stats.tx_frames + 1)
+            self._add_load(msg)
+            return ""
+
+    # ------------------------------------------------------------------ reader thread
+
+    def _run(self, channel: str, bitrate: int) -> None:
+        reason = ""
+        try:
+            self._connect(channel, bitrate)
+            self.opened.emit()
+            while not self._stop.is_set():
+                if self._reset.is_set():
+                    self._disconnect()
+                    self._reset.clear()
+                    self._connect(channel, bitrate)
+                    self.was_reset.emit()
+                self._read()
+                if time.monotonic() >= self._next_tick:
+                    self._tick()
+        except (can.CanError, OSError, ValueError) as e:
+            reason = str(e)
+            log.warning("%s: %s", channel, e)
+        finally:
+            self._disconnect()
+            with self._lock:
+                self._stats = BusStats()
+            self.closed.emit(reason)
+
+    def _connect(self, channel: str, bitrate: int) -> None:
+        device = self._open_device(channel, bitrate)
+        with self._lock:
+            self._device = device
+            self._load = BusLoad(bitrate)
+            self._stats = BusStats()
+        device.set_error_frames(True)
+        self._errors_on = True
+        self._last_error = 0.0
+        self._last_tick = time.monotonic()
+        self._next_tick = self._last_tick + TICK
+
+    def _disconnect(self) -> None:
+        with self._lock:
+            device, self._device = self._device, None
+        if device:
+            device.close()
+
+    def _read(self) -> None:
+        device = self._device
+        assert device is not None
+        try:
+            msg = device.recv(0.05)
+        except can.CanError:
+            # The same exception for overrun and bus-off; the status tells them apart.
+            with self._lock:
+                if not device.status() & _BUS_OFF:
+                    self._stats = replace(self._stats, overruns=self._stats.overruns + 1)
+            self._stop.wait(0.02)  # bus-off can raise again and again
+            return
+        if msg is None:
+            return
+        if msg.is_error_frame:
+            self._on_error_frame(device, msg)
+        else:
+            with self._lock:
+                self._stats = replace(self._stats, rx_frames=self._stats.rx_frames + 1)
+                self._add_load(msg)
+
+    def _on_error_frame(self, device: Device, msg: can.Message) -> None:
+        self._last_error = time.monotonic()
+        if len(msg.data) >= 4:
+            with self._lock:
+                self._stats = replace(self._stats, rx_errors=msg.data[2], tx_errors=msg.data[3])
+        if self._errors_on:
+            self._errors_on = False
+            device.set_error_frames(False)
+
+    def _add_load(self, msg: can.Message) -> None:
+        self._load.add(
+            msg.arbitration_id, msg.is_extended_id, msg.is_remote_frame, msg.dlc, bytes(msg.data or b"")
+        )
+
+    def _tick(self) -> None:
+        device = self._device
+        assert device is not None
+        now = time.monotonic()
+        code = device.status()
+        if code & _LOST:
+            raise OSError(f"the adapter is gone (PCAN status 0x{code:X})")
+        with self._lock:
+            load = self._load.tick(now - self._last_tick)
+            if now - self._last_error > _ERRORS_KEPT:
+                self._stats = replace(self._stats, rx_errors=None, tx_errors=None)
+            s = self._stats
+            # An overrun can also show up as a status flag without an exception.
+            self._stats = replace(
+                s,
+                state=_state(code, s),
+                load=load,
+                peak=max(s.peak, load),
+                overruns=s.overruns + bool(code & _OVERRUN),
+            )
+            stats = self._stats
+        self._last_tick, self._next_tick = now, now + TICK
+        if not self._errors_on:
+            self._errors_on = True
+            device.set_error_frames(True)
+        self.stats.emit(stats)
+
+
+def _state(code: int, stats: BusStats) -> BusState:
+    if code & _BUS_OFF:
+        return BusState.OFF
+    # The PCAN-USB reports "heavy" even when the counters say error passive.
+    if code & _BUS_PASSIVE or max(stats.tx_errors or 0, stats.rx_errors or 0) >= _PASSIVE_LIMIT:
+        return BusState.PASSIVE
+    if code & _BUS_HEAVY:
+        return BusState.HEAVY
+    return BusState.LIGHT if code & _BUS_LIGHT else BusState.OK

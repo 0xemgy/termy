@@ -1,0 +1,5 @@
+# Normalise all text files to LF in the repository and working tree (mixed CRLF/LF broke diffs).
+* text=auto eol=lf
+
+*.png binary
+*.ico binary

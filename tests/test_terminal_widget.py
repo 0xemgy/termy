@@ -1,0 +1,234 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QColor, QGuiApplication
+from pytestqt.qtbot import QtBot
+
+from termy.term.parser import Parser
+from termy.term.screen import Screen
+from termy.ui import terminal_widget
+from termy.ui.terminal_widget import TerminalWidget
+
+LEFT = Qt.MouseButton.LeftButton
+
+
+class FakeClipboard:
+    """The real one belongs to the user and may be locked by another program."""
+
+    text = ""
+
+    def setText(self, text: str) -> None:
+        self.text = text
+
+
+@pytest.fixture(autouse=True)
+def clipboard(monkeypatch: pytest.MonkeyPatch) -> FakeClipboard:
+    fake = FakeClipboard()
+    monkeypatch.setattr(terminal_widget, "QGuiApplication", SimpleNamespace(clipboard=lambda: fake))
+    return fake
+
+
+class Rig:
+    def __init__(self, qtbot: QtBot, cols: int = 20, rows: int = 6, scrollback: int = 50) -> None:
+        self.qtbot = qtbot
+        self.clipboard: Any = terminal_widget.QGuiApplication.clipboard()
+        self.model = Screen(cols, rows, scrollback)
+        self.parser = Parser(self.model)
+        self.widget = TerminalWidget(self.model)
+        qtbot.addWidget(self.widget)
+        self.widget.resize(900, 500)
+        self.widget.show()
+        qtbot.waitExposed(self.widget)
+        self.width, self.height = self.widget._cell_width, self.widget._cell_height
+
+    def feed(self, data: bytes) -> None:
+        self.parser.feed(data)
+        self.widget.schedule_update()
+        self.qtbot.waitUntil(lambda: not self.widget._frame.isActive())
+
+    def point(self, row: int, col: int, inside: bool = True) -> QPoint:
+        return QPoint(
+            col * self.width + (self.width // 2 if inside else 1), row * self.height + self.height // 2
+        )
+
+    def drag(self, a: tuple[int, int], b: tuple[int, int]) -> None:
+        view = self.widget.viewport()
+        self.qtbot.mousePress(view, LEFT, pos=self.point(*a, inside=False))
+        self.qtbot.mouseMove(view, self.point(*b, inside=False))
+        self.qtbot.mouseRelease(view, LEFT, pos=self.point(*b, inside=False))
+
+    def click(self, row: int, col: int, times: int) -> None:
+        view, point = self.widget.viewport(), self.point(row, col)
+        for i in range(times):
+            if i % 2:
+                self.qtbot.mouseDClick(view, LEFT, pos=point)
+            else:
+                self.qtbot.mousePress(view, LEFT, pos=point)
+            self.qtbot.mouseRelease(view, LEFT, pos=point)
+
+    def copied(self) -> str:
+        self.clipboard.setText("")
+        self.qtbot.keyClick(self.widget, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+        return self.clipboard.text
+
+    def cell_background(self, row: int, col: int) -> QColor:
+        image = self.widget.viewport().grab().toImage()
+        ratio = image.devicePixelRatio()
+        # The upper left corner of a cell is free of glyphs.
+        return image.pixelColor(int((col * self.width + 1) * ratio), int((row * self.height + 1) * ratio))
+
+
+@pytest.fixture
+def rig(qtbot: QtBot) -> Rig:
+    return Rig(qtbot)
+
+
+def test_drag_selects_and_ctrl_c_copies(rig: Rig) -> None:
+    rig.feed(b"\x1b[31mred text\x1b[0m\r\nsecond")
+    rig.drag((0, 4), (1, 3))
+    assert rig.copied() == "text\nsec"
+
+
+def test_double_and_triple_click(rig: Rig) -> None:
+    rig.feed(b"one two three")
+    rig.click(0, 5, times=2)
+    assert rig.copied() == "two"
+    rig.widget._click_time.stop()
+    rig.click(0, 5, times=3)
+    assert rig.copied() == "one two three"
+
+
+def test_shift_click_extends(rig: Rig) -> None:
+    rig.feed(b"one two three")
+    rig.drag((0, 0), (0, 3))
+    rig.qtbot.mouseClick(
+        rig.widget.viewport(), LEFT, Qt.KeyboardModifier.ShiftModifier, rig.point(0, 7, inside=False)
+    )
+    assert rig.copied() == "one two"
+
+
+def test_ctrl_a_selects_the_screen(rig: Rig) -> None:
+    rig.feed(b"a\r\nb")
+    rig.qtbot.keyClick(rig.widget, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    assert rig.copied() == "a\nb\n\n\n\n"
+
+
+def test_copy_without_selection_keeps_the_clipboard(rig: Rig) -> None:
+    rig.clipboard.setText("kept")
+    rig.widget.copy()
+    assert rig.clipboard.text == "kept"
+
+
+def test_selection_survives_updates_and_focus_is_not_stolen(rig: Rig) -> None:
+    rig.feed(b"speed 100")
+    rig.drag((0, 6), (0, 9))
+    focus = QGuiApplication.focusObject()
+    for i in range(20):
+        rig.feed(b"\x1b[1;7H%d\x1b[2;1Hother %d" % (200 + i, i))
+    assert rig.copied() == "219"
+    assert QGuiApplication.focusObject() is focus
+
+
+def test_context_menu(rig: Rig) -> None:
+    rig.feed(b"text")
+    actions = {a.text(): a for a in rig.widget.context_menu().actions() if a.text()}
+    assert list(actions) == ["Copy", "Select All", "Clear Selection", "Clear Terminal"]
+    assert not actions["Copy"].isEnabled()
+    actions["Select All"].trigger()
+    actions = {a.text(): a for a in rig.widget.context_menu().actions()}
+    assert actions["Copy"].isEnabled()
+    actions["Clear Selection"].trigger()
+    assert rig.widget.selection.span is None
+    actions["Clear Terminal"].trigger()
+    assert rig.model.text[0].strip() == ""
+
+
+def test_colours_cursor_and_selection_are_painted(rig: Rig) -> None:
+    rig.feed(b"\x1b[44mA\x1b[7mB\x1b[0m\x1b[48;5;196mC\x1b[48;2;1;2;3mD\x1b[0m E\x1b[3;5H")
+    assert rig.cell_background(0, 0) == QColor("#2472c8")
+    assert rig.cell_background(0, 1) == terminal_widget._FOREGROUND
+    assert rig.cell_background(0, 2) == QColor(255, 0, 0)
+    assert rig.cell_background(0, 3) == QColor(1, 2, 3)
+    assert rig.cell_background(0, 4) == terminal_widget._BACKGROUND
+    assert rig.cell_background(2, 4) == terminal_widget._FOREGROUND, "cursor"
+    rig.feed(b"\x1b[?25l")
+    assert rig.cell_background(2, 4) == terminal_widget._BACKGROUND
+    rig.drag((0, 4), (0, 5))
+    assert rig.cell_background(0, 4) == terminal_widget._SELECTION_BG
+
+
+def test_only_changed_rows_are_repainted(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    rig.feed(b"\x1b[4;1H")
+    painted: list[int] = []
+    paint = TerminalWidget._paint_line
+
+    def spy(self: TerminalWidget, painter: object, number: int, line: object) -> None:
+        painted.append(number)
+        paint(self, painter, number, line)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(TerminalWidget, "_paint_line", spy)
+    rig.qtbot.wait(50)
+    painted.clear()
+    rig.feed(b"\x1b7\x1b[2;1Hx\x1b8")
+    rig.qtbot.waitUntil(lambda: bool(painted))
+    assert set(painted) == {1, 3}, "the changed row and the cursor row"
+
+
+def test_many_chunks_make_one_frame(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    frames: list[int] = []
+    monkeypatch.setattr(rig.widget, "_show_changes", lambda: frames.append(1))
+    rig.widget._frame.timeout.disconnect()
+    rig.widget._frame.timeout.connect(lambda: frames.append(1))
+    for _ in range(100):
+        rig.widget.schedule_update()
+    rig.qtbot.wait(60)
+    assert len(frames) == 1
+
+
+def test_scrolling_back_stays_there_while_data_arrives(rig: Rig) -> None:
+    rig.feed(b"\r\n".join(b"line %d" % i for i in range(20)))
+    bar = rig.widget.verticalScrollBar()
+    assert bar.maximum() == 14
+    assert bar.value() == bar.maximum()
+    bar.setValue(3)
+    rig.feed(b"\r\nmore\r\nand more")
+    assert rig.widget._top == 3
+    assert bar.maximum() == 16
+    bar.setValue(bar.maximum())
+    rig.feed(b"\r\nfollowing")
+    assert bar.value() == bar.maximum() == 17
+
+
+def test_view_moves_on_when_its_lines_are_dropped(qtbot: QtBot) -> None:
+    rig = Rig(qtbot, scrollback=5)
+    rig.feed(b"x\r\n" * 10)
+    rig.widget.verticalScrollBar().setValue(0)
+    rig.feed(b"x\r\n" * 10)
+    assert rig.widget._top == rig.model.first_line
+
+
+def test_grid_size_does_not_depend_on_the_window(rig: Rig) -> None:
+    for size in ((1200, 800), (100, 60), (900, 500)):
+        rig.widget.resize(*size)
+        rig.qtbot.wait(20)
+        assert (rig.model.cols, rig.model.rows) == (20, 6)
+    rig.widget.resize(100, 60)
+    rig.qtbot.waitUntil(lambda: rig.widget.horizontalScrollBar().maximum() > 0)
+    assert rig.widget.verticalScrollBar().maximum() > 0
+
+
+def test_resize_screen_keeps_content_and_drops_the_selection(rig: Rig) -> None:
+    rig.feed(b"hello")
+    rig.widget.select_all()
+    rig.widget.resize_screen(40, 10)
+    assert rig.model.text[0].rstrip() == "hello"
+    assert rig.widget.selection.span is None
+
+
+def test_escape_goes_to_the_input(rig: Rig) -> None:
+    with rig.qtbot.waitSignal(rig.widget.focus_input):
+        rig.qtbot.keyClick(rig.widget, Qt.Key.Key_Escape)

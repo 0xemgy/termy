@@ -1,0 +1,74 @@
+[project]
+name = "termy"
+version = "0.0.1"
+description = "VT100 terminal with an integrated command line for embedded devices, over PCAN and TCP/IP."
+requires-python = ">=3.10"
+dependencies = [
+    "PySide6-Essentials>=6.10",
+    "python-can>=4.6,<5",
+]
+
+[project.scripts]
+termy = "termy.__main__:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "ruff>=0.8",
+    "pyright>=1.1.390",
+    "pytest>=8.3",
+    "pytest-qt>=4.4",
+    "hypothesis>=6.120",
+    "import-linter>=2.1",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+src = ["src", "tests", "bench", "tools"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "N", "PERF"]
+allowed-confusables = ["–"]
+ignore = [
+    "N802", # Qt overrides use camelCase (paintEvent, sizeHint, ...)
+]
+
+[tool.pyright]
+include = ["src", "tests", "bench", "tools"]
+typeCheckingMode = "standard"
+pythonVersion = "3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+qt_api = "pyside6"
+addopts = "-ra"
+markers = [
+    "hardware: needs two PCAN adapters on one terminated bus; skipped when they are not connected",
+]
+
+# Enforces the layering rules from docs/architecture.md section 2.
+[tool.importlinter]
+root_packages = ["termy"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "term and can are Qt-free"
+type = "forbidden"
+source_modules = ["termy.term", "termy.can"]
+forbidden_modules = ["PySide6"]
+
+[[tool.importlinter.contracts]]
+name = "The terminal knows no transport"
+type = "forbidden"
+source_modules = ["termy.term"]
+forbidden_modules = ["termy.transport", "termy.can", "termy.ui"]
+
+[[tool.importlinter.contracts]]
+name = "Transports only know bytes and frames"
+type = "forbidden"
+source_modules = ["termy.transport", "termy.can"]
+forbidden_modules = ["termy.ui", "termy.term"]
