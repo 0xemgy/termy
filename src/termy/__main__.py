@@ -32,6 +32,7 @@ def main() -> int:
     app.setApplicationName("termy")
     window = MainWindow(project_path=args.project)
     window.show()
+    window.connect_at_start()
     return app.exec()
 
 

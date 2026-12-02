@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -185,7 +186,8 @@ class Controller(QObject):
         if why != "manual" and (data == self._last_snapshot or not any(data["lines"])):
             return
         self._last_snapshot = data
-        self.note("snap", why=why, screen=data)
+        now = datetime.now().astimezone().isoformat(timespec="milliseconds")
+        self.note("snap", why=why, at=now, screen=data)
 
     def _before_clear(self) -> None:
         if self._recording_now and self._detector.before_clear(time.monotonic()):

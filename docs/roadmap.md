@@ -78,7 +78,9 @@ and CAN, and by a property test.
   default, Send button, history can be copied and shows repetitions and times, defaults can be restored,
   frames per identifier with reset, bus details and reset in a popup of the status bar. Second round: playback in place of
   the connection bar, bus next to the connection, grid set off from its margin, no gaps at the command line, extended
-  identifiers by themselves, Send and shortcuts in the sidebar, origin mode as a setting.
+  identifiers by themselves, Send and shortcuts in the sidebar, origin mode as a setting. Third round: minimum width,
+  snapshots with project and times, keys and highlight for identifiers, colour around the terminal, shortcuts can send,
+  connecting at the start.
 - ☑ README as listed in spec §19, example recording.
 - ☑ Copy as HTML; sending single control characters (e.g. Ctrl+C) from the menu.
 - ◐ Windows program (ADR-020): built and tried over TCP on the development PC. Open: CAN, and a PC without Python.
@@ -90,12 +92,10 @@ and CAN, and by a property test.
 ---
 
 ## Open questions
-1. **Misplaced row on the real device** (user, 2026-12-02): a recording shows that origin mode (DECOM) is on, with the
-   scroll region 21 to 22, while the device addresses the whole screen. Row 1 then is row 21, as on a VT100. What switches it
-   on is not known, because the recording starts later. Candidates: `CSI ?6h`, or DECRC restoring it, which another terminal
-   may not do. The project setting "Origin mode" off places the recorded data correctly; to be confirmed on the device.
-   Needed: the start of the connection or of a page (recording before connecting), the exact unsupported sequence ("ESC 1" or
-   "ESC l"), and the terminal that shows it correctly.
+1. **Misplaced row on the real device** (user, 2026-12-02): solved with the project setting "Origin mode" off. The device
+   sends `CSI ?6h` (9 times) and `CSI ?6l` (2 times), and addresses the whole screen while origin mode is on for termy. Why
+   another terminal shows it correctly is not known; DECRC restoring origin mode, which some may not do, is a guess. To find
+   out: a recording from before connecting, and the name of that terminal. "ESC 1" was not seen again.
 2. **PCAN nets through CanApi2.dll** (user, 2026-12-02): nice to have. The user's nets are shared with PCAN-View,
    PCAN-Explorer and custom tools. Possible in principle with ctypes, next to `PcanDevice`; ADR-003 would be superseded.
    The user has the DLL and may look for its header; without it the signatures are not known. Also open: 64-bit or not, and

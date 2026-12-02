@@ -56,6 +56,7 @@ src/termy/
         pcan.py              channel enumeration, reader thread, bus status
     ui/
         can_status.py        bus in the status bar; popup with details, bus-off reset, counter reset
+        identifier_box.py    CAN identifier with the ones used before
         connection_bar.py    choice of TCP or CAN, its settings, one Connect button
         main_window.py       window, menus, status bar, hint bar
         shortcuts.py         texts of the hint bar and the F1 overview
@@ -201,8 +202,8 @@ Three layers: **parser** (bytes to actions), **screen** (grid and state), **widg
 | DEC line drawing | Replies to DSR and DA, unless switched on (ADR-007) |
 
 **Widget**
-- Cells have a fixed size and the grid never depends on the window. The widget asks for enough height for all rows, as far
-  as the PC's screen allows it; otherwise there are scroll bars and the lowest rows are shown.
+- Cells have a fixed size and the grid never depends on the window. The widget asks for enough room for all rows and
+  columns, as far as the PC's screen allows it; otherwise there are scroll bars and the lowest rows are shown.
 - Painting happens at most every 16 ms and only for dirty rows.
 - A flood of data can't freeze the window: the TCP transport delivers at most 4096 bytes per event-loop turn.
 - Lines have absolute numbers that stay the same when they scroll. View and selection use them. Limit: if a region
@@ -305,7 +306,7 @@ termy, at most the last second is missing; an incomplete last line is left out w
 | `rx`, `echo` | Received data, local echo | yes |
 | `resize`, `clear`, `parser` | By the user; a new parser after connecting or changing the encoding | yes |
 | `tx` | Sent data | no |
-| `snap` | Snapshot with its reason: `manual`, `idle`, `marker`, `clear` | no |
+| `snap` | Snapshot with its reason (`manual`, `idle`, `marker`, `clear`) and the local time `at` | no |
 | `pause`, `resume`, `link` | Pause; state of the connection | no |
 
 - **Exactness:** everything that changes the screen is recorded, and a state contains also what is not visible (modes, scroll

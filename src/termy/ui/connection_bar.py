@@ -13,13 +13,13 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QToolBar,
-    QToolButton,
     QWidget,
 )
 
 from termy.core.project import CanConfig, TcpConfig
 from termy.transport.base import State
 from termy.transport.pcan import BITRATES, list_channels
+from termy.ui.identifier_box import IdentifierBox
 
 TCP, CAN = "tcp", "can"  # as in the project file
 DEVICE_ID = Qt.ItemDataRole.UserRole + 1
@@ -45,8 +45,13 @@ class ConnectionBar(QToolBar):
         self.channels = QComboBox()
         self.channels.setPlaceholderText("No adapter found")
         self.channels.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        self.refresh_button = QToolButton()
-        self.refresh_button.setText("⟳")
+        self.refresh_button = QPushButton("⟳")
+        font = self.refresh_button.font()
+        font.setPointSizeF(font.pointSizeF() * 1.6)
+        font.setBold(True)
+        self.refresh_button.setFont(font)
+        self.refresh_button.setFixedSize(36, self.channels.sizeHint().height())
+        self.refresh_button.setStyleSheet("padding: 0px 0px 3px 0px;")
         self.refresh_button.setToolTip("Search for adapters again")
         self.bitrates = QComboBox()
         for bitrate in BITRATES:
@@ -90,16 +95,13 @@ class ConnectionBar(QToolBar):
         self.refresh()
         self._on_transport()
 
-    def _identifier(self, name: str, of: str) -> tuple[QComboBox, QCheckBox]:
+    def _identifier(self, name: str, of: str) -> tuple[IdentifierBox, QCheckBox]:
         """An input with the identifiers used before."""
-        box = QComboBox()
-        box.setEditable(True)
-        box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        box.setCompleter(None)  # type: ignore[arg-type]
-        box.setMinimumContentsLength(11)
+        box = IdentifierBox()
         tip = (
             f"CAN identifier {of}, hexadecimal: 600 and 0x600 are the same.\n"
-            "Standard up to 0x7FF, extended up to 0x1FFFFFFF; above 0x7FF it is extended by itself."
+            "Standard up to 0x7FF, extended up to 0x1FFFFFFF; above 0x7FF it is extended by itself.\n"
+            "Up and Down: identifiers used before. Tab: those that match. Bold: stored in the project."
         )
         box.setToolTip(tip)
         extended = QCheckBox("ext")
@@ -107,16 +109,18 @@ class ConnectionBar(QToolBar):
             f"{name} uses an extended (29-bit) identifier.\n"
             "Follows the identifier, until you select it: then it stays selected."
         )
-        edit = box.lineEdit()
-        assert edit is not None
-        edit.textEdited.connect(lambda: self._follow_identifier(box, extended))  # before Enter connects
-        edit.returnPressed.connect(self.toggled)
-        edit.editingFinished.connect(lambda: self._on_identifier(box, extended))
+        box.edit.textEdited.connect(lambda: self._follow_identifier(box, extended))  # before Enter connects
+        box.edit.returnPressed.connect(self.toggled)
+        box.edit.editingFinished.connect(lambda: self._on_identifier(box, extended))
+        box.edit.textChanged.connect(lambda: self._show_stored(box, extended))
+        box.chosen.connect(lambda entry: self._show_entry(box, extended, entry))
+        box.left.connect(lambda: self._on_identifier(box, extended))
+        extended.toggled.connect(lambda: self._show_stored(box, extended))
         extended.clicked.connect(lambda checked: self._on_extended(box, extended, checked))
         box.activated.connect(lambda index: self._on_chosen(box, extended, index))
         return box, extended
 
-    def _on_extended(self, box: QComboBox, extended: QCheckBox, checked: bool) -> None:
+    def _on_extended(self, box: IdentifierBox, extended: QCheckBox, checked: bool) -> None:
         """Selected by the user: it stays. Deselected: it follows the identifier again."""
         self._set_forced(extended, checked)
         self._on_identifier(box, extended)
@@ -124,17 +128,16 @@ class ConnectionBar(QToolBar):
     def _set_forced(self, extended: QCheckBox, forced: bool) -> None:
         (self._forced.add if forced else self._forced.discard)(extended)
 
-    def _follow_identifier(self, box: QComboBox, extended: QCheckBox) -> None:
+    def _follow_identifier(self, box: IdentifierBox, extended: QCheckBox) -> None:
         try:
             value = _hex("", box.currentText())
         except ValueError:
             return
         extended.setChecked(value > 0x7FF or extended in self._forced)
 
-    def _on_identifier(self, box: QComboBox, extended: QCheckBox) -> None:
+    def _on_identifier(self, box: IdentifierBox, extended: QCheckBox) -> None:
         """Show how the input is understood, and mark it if it is not valid."""
-        edit = box.lineEdit()
-        assert edit is not None
+        edit = box.edit
         self._follow_identifier(box, extended)
         try:
             value = _hex("", edit.text())
@@ -146,19 +149,34 @@ class ConnectionBar(QToolBar):
         edit.setStyleSheet("" if valid else "color: #dc3c3d;")
         self.edited.emit()
 
-    def _on_chosen(self, box: QComboBox, extended: QCheckBox, index: int) -> None:
-        identifier, ext = _split_identifier(box.itemText(index))
+    def _on_chosen(self, box: IdentifierBox, extended: QCheckBox, index: int) -> None:
+        self._show_entry(box, extended, box.itemText(index))
+        self._on_identifier(box, extended)
+
+    def _show_entry(self, box: IdentifierBox, extended: QCheckBox, entry: str) -> None:
+        identifier, ext = _split_identifier(entry)
         self._set_forced(extended, ext and _is_standard(identifier))
         box.setEditText(identifier)
-        self._on_identifier(box, extended)
+        self._follow_identifier(box, extended)
+
+    def _show_stored(self, box: IdentifierBox, extended: QCheckBox) -> None:
+        try:
+            entry = _entry(_hex("", box.currentText()), extended.isChecked())
+        except ValueError:
+            entry = ""
+        box.mark_shown(entry, extended.isChecked())
+
+    def mark_stored(self, config: CanConfig) -> None:
+        """The identifiers that are stored in the project."""
+        self.tx_id.set_stored(_entry(config.tx_id, config.tx_extended))
+        self.rx_id.set_stored(_entry(config.rx_id, config.rx_extended))
+        self._show_stored(self.tx_id, self.tx_extended)
+        self._show_stored(self.rx_id, self.rx_extended)
 
     def set_identifiers(self, tx: list[str], rx: list[str]) -> None:
         """Identifiers that were used before, e.g. "0x18DA10F1 ext"."""
-        for box, texts in ((self.tx_id, tx), (self.rx_id, rx)):
-            current = box.currentText()
-            box.clear()
-            box.addItems(texts)
-            box.setEditText(current)
+        self.tx_id.set_used(tx)
+        self.rx_id.set_used(rx)
 
     @property
     def identifiers(self) -> tuple[str, str]:
@@ -202,9 +220,8 @@ class ConnectionBar(QToolBar):
         self.rx_extended.setChecked(config.rx_extended)
         for box, extended in ((self.tx_id, self.tx_extended), (self.rx_id, self.rx_extended)):
             self._set_forced(extended, extended.isChecked() and _is_standard(box.currentText()))
-            edit = box.lineEdit()
-            assert edit is not None
-            edit.setStyleSheet("")
+            box.edit.setStyleSheet("")
+        self.mark_stored(config)
 
     def can(self, old: CanConfig) -> CanConfig:
         """The settings shown. Raises ValueError if an identifier is invalid."""
@@ -282,6 +299,10 @@ def _hex(name: str, text: str) -> int:
         return int(text.strip(), 16)
     except ValueError:
         raise ValueError(f"{name} identifier {text!r} is not a hexadecimal number") from None
+
+
+def _entry(identifier: int, extended: bool) -> str:
+    return f"0x{identifier:X}" + (" ext" if extended else "")
 
 
 def _is_standard(text: str) -> bool:

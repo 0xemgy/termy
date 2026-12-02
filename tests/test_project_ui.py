@@ -329,6 +329,43 @@ def test_sidebar_sends_and_keeps_what_is_typed(window: MainWindow) -> None:
     assert window.command_panel.input.text() == "set <name>"
 
 
+def test_recently_used_commands_do_not_move_when_one_is_sent_from_the_sidebar(window: MainWindow) -> None:
+    window.controller.connect_to(Loopback())
+    for command in ("a", "b", "c"):
+        window._on_submitted(command)
+
+    def recent() -> list[str]:
+        group = window.browser.tree.topLevelItem(0)
+        assert group is not None and group.text(0) == "Recently used"
+        items = [group.child(i) for i in range(group.childCount())]
+        return [item.text(0) for item in items if item]
+
+    assert recent() == ["c", "b", "a"]
+    window.browser.send_requested.emit("a")
+    assert recent() == ["c", "b", "a"]
+    window._on_submitted("d")
+    assert recent() == ["d", "a", "c", "b"]
+
+
+def test_a_shortcut_loads_or_sends_as_set(window: MainWindow) -> None:
+    transport = Loopback()
+    window.controller.connect_to(transport)
+    window.project.commands.add(Command("stop", shortcut="Ctrl+1"))
+    window.project.commands.add(Command("set <x>", shortcut="Ctrl+2"))
+    window._show_commands()
+    stop, placeholder = window._shortcuts
+    assert not stop.autoRepeat()
+    stop.activated.emit()
+    assert (window.command_panel.input.text(), transport.sent) == ("stop", b"")
+    window._change_appearance(shortcut_sends=1)
+    window.command_panel.input.setText("typing")
+    stop.activated.emit()
+    assert (window.command_panel.input.text(), transport.sent) == ("typing", b"stop\r")
+    placeholder.activated.emit()
+    assert (window.command_panel.input.text(), transport.sent) == ("set <x>", b"stop\r")
+    assert Settings().appearance.shortcut_sends == 1
+
+
 def test_sidebar_without_connection_explains(window: MainWindow) -> None:
     window.browser.send_requested.emit("motor start")
     assert "Not connected" in window.command_panel.feedback.text()
@@ -359,7 +396,7 @@ def test_browser_loads_into_the_input(window: MainWindow) -> None:
 
 
 def test_settings_survive_and_reject_nonsense(termy_home: Path) -> None:
-    changed = Appearance("Consolas", 14, "#00ff00", "#000000", "bar", 0, "always", "off", 6)
+    changed = Appearance("Consolas", 14, "#00ff00", "#000000", "bar", 0, "always", "off", 6, "#445566", 1, 1)
     settings = Settings()
     settings.appearance = changed
     del settings
@@ -367,7 +404,7 @@ def test_settings_survive_and_reject_nonsense(termy_home: Path) -> None:
     ini = termy_home / "termy.ini"
     assert ini.exists()
     ini.write_text(
-        "[appearance]\nfont_size=abc\nforeground=nocolor\ncursor=laser\nposition=x\ntimes=x\nhistory_rows=999\n",
+        "[appearance]\nfont_size=abc\nforeground=nocolor\nmargin=x\ncursor=laser\nposition=x\ntimes=x\nhistory_rows=999\n",
         encoding="utf-8",
     )
     assert Settings().appearance == Appearance()
@@ -393,6 +430,32 @@ def test_appearance_is_applied(window: MainWindow) -> None:
         window.command_panel.input.history.add(command)
     window.command_panel.strip.show_entries(window.command_panel.input.history.entries)
     assert window.command_panel.strip.shown == ["b", "c"]
+
+
+@pytest.mark.parametrize(
+    ("wanted", "loaded", "kind", "connects"),
+    [(1, True, "tcp", True), (0, True, "tcp", False), (1, False, "tcp", False), (1, True, "can", False)],
+)
+def test_connecting_at_start(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, wanted: int, loaded: bool, kind: str, connects: bool
+) -> None:
+    monkeypatch.setattr(window, "_transport", Loopback)
+    window._change_appearance(connect_at_start=wanted)
+    window.connection.select(kind)
+    if not loaded:
+        window.file.path.unlink()
+    window.connect_at_start()
+    assert (window.controller.state is State.CONNECTED) is connects
+    missing = "adapter of the project was not found" in window.command_panel.feedback.text()
+    assert missing is (kind == "can")
+
+
+def test_the_colour_around_the_terminal_is_a_setting(window: MainWindow, qtbot: QtBot) -> None:
+    window.terminal.setMinimumSize(0, 0)
+    window.resize(1400, 700)
+    window._apply_appearance(Appearance(margin="#804020"))
+    qtbot.wait(20)
+    assert window.terminal.viewport().grab().toImage().pixelColor(1, 1) == QColor("#804020")
 
 
 @pytest.mark.parametrize(
@@ -528,7 +591,7 @@ def test_the_terminal_asks_for_room_for_all_rows(window: MainWindow) -> None:
 
 
 def test_settings_can_be_restored(qtbot: QtBot) -> None:
-    changed = Appearance("Consolas", 20, "#00ff00", "#102030", "bar", 0, "always", "off", 9)
+    changed = Appearance("Consolas", 20, "#00ff00", "#102030", "bar", 0, "always", "off", 9, "#445566", 1, 1)
     dialog = SettingsDialog(changed, monospaced(11))
     qtbot.addWidget(dialog)
     assert dialog.appearance == changed

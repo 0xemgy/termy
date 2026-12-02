@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime, timedelta
 from typing import Any
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
@@ -110,15 +111,42 @@ class Player(QObject):
         self._show_snapshot(before[-1] if before else None)
 
     def text(self) -> str:
-        """All snapshots as plain text."""
+        """All snapshots as plain text, with the project and when they were taken."""
+        if not self.recording.snapshots:
+            return ""
         parts = []
+        if self.project:
+            parts.append(f"Project: {self.project}")
+        if self.started:
+            parts.append(f"Recorded: {self.started:%Y-%m-%d %H:%M:%S}")
         for number, i in enumerate(self.recording.snapshots, start=1):
             event = self.recording.events[i]
-            parts.append(
-                f"--- snapshot {number}, {format_time(event['t'] / 1e9, True)}, {event.get('why', '?')} ---"
-            )
+            taken = self._taken(i)
+            when = f"{taken:%Y-%m-%d %H:%M:%S}, " if taken else ""
+            offset = format_time(event["t"] / 1e9, True)
+            parts.append(f"--- snapshot {number}, {when}{offset}, {event.get('why', '?')} ---")
             parts += snapshot_text(event["screen"])
-        return "\n".join(parts) + "\n" if parts else ""
+        return "\n".join(parts) + "\n"
+
+    @property
+    def project(self) -> str:
+        project = self.recording.header.get("project")
+        name = project.get("name") if isinstance(project, dict) else None
+        return name if isinstance(name, str) else ""
+
+    @property
+    def started(self) -> datetime | None:
+        """Local time."""
+        return _local(self.recording.header.get("started"))
+
+    def _taken(self, index: int) -> datetime | None:
+        """When a snapshot was taken, in local time."""
+        event = self.recording.events[index]
+        if taken := _local(event.get("at")):
+            return taken
+        # Older recordings only have the time since the start, without pauses.
+        paused = any(e.get("e") == "pause" for e in self.recording.events[:index])
+        return self.started + timedelta(seconds=event["t"] / 1e9) if self.started and not paused else None
 
     # ------------------------------------------------------------------ work
 
@@ -183,6 +211,13 @@ class Player(QObject):
     def _show(self) -> None:
         self.screen_changed.emit()
         self.changed.emit()
+
+
+def _local(text: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(text).astimezone()
+    except (TypeError, ValueError, OSError, OverflowError):
+        return None
 
 
 def format_time(seconds: float, milliseconds: bool = False) -> str:

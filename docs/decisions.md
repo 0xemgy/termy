@@ -44,7 +44,7 @@ Statuses:
 | §11 detect lost messages | Not possible with raw framing; only overruns and bus errors | 004 |
 | §6.2 example: `sta` suggests `stop` | Not suggested; `motor stop` doesn't contain `sta` | – |
 | §2 resize the relative panel heights | The command line is as high as it has to be, the terminal takes the rest (user, 2026-12-02) | – |
-| §6.2 shortcuts for commands | A shortcut loads the command into the input; only Enter sends | – |
+| §6.2 shortcuts for commands | A shortcut loads the command into the input; sending at once is a setting (user, 2026-12-02) | – |
 | §13 colour palette | Text and background colour; the 16 ANSI colours are fixed | – |
 | §5.2 no duplicate consecutive commands | Every sent command is stored, with its time (user, 2026-12-02); Up and Down skip repetitions | – |
 | §12 sessions | None; a project is one device or connection | 018 |

@@ -228,16 +228,24 @@ class SettingsDialog(_Dialog):
         self.font_size = QSpinBox(minimum=4, maximum=72, suffix=" pt")
         self.foreground = _ColorButton(appearance.foreground)
         self.background = _ColorButton(appearance.background)
+        self.margin = _ColorButton(appearance.margin)
         self.cursor_style = QComboBox()
         self.cursor_style.addItems([c.capitalize() for c in CURSORS])
         self.history_rows = QSpinBox(minimum=1, maximum=20)
+        self.shortcut_sends = QComboBox()
+        self.shortcut_sends.addItems(["Load the command into the input", "Send the command at once"])
+        self.shortcut_sends.setToolTip("Commands with placeholders are always loaded")
+        self.connect_at_start = QCheckBox("Connect when termy starts with a project")
         self._show(appearance)
         form.addRow("Font", self.font_family)
         form.addRow("Font size", self.font_size)
         form.addRow("Text", self.foreground)
         form.addRow("Background", self.background)
+        form.addRow("Around the terminal", self.margin)
         form.addRow("Cursor", self.cursor_style)
         form.addRow("History rows", self.history_rows)
+        form.addRow("Command shortcuts", self.shortcut_sends)
+        form.addRow("Start", self.connect_at_start)
         self.body.addLayout(form)
         self.finish()
 
@@ -247,8 +255,11 @@ class SettingsDialog(_Dialog):
         self.font_size.setValue(appearance.font_size)
         self.foreground.set_color(appearance.foreground)
         self.background.set_color(appearance.background)
+        self.margin.set_color(appearance.margin)
         self.cursor_style.setCurrentIndex(CURSORS.index(appearance.cursor))
         self.history_rows.setValue(appearance.history_rows)
+        self.shortcut_sends.setCurrentIndex(int(bool(appearance.shortcut_sends)))
+        self.connect_at_start.setChecked(bool(appearance.connect_at_start))
 
     def restore_defaults(self) -> None:
         """Also what the View menu sets."""
@@ -263,8 +274,11 @@ class SettingsDialog(_Dialog):
             font_size=self.font_size.value(),
             foreground=self.foreground.color,
             background=self.background.color,
+            margin=self.margin.color,
             cursor=CURSORS[self.cursor_style.currentIndex()],
             history_rows=self.history_rows.value(),
+            shortcut_sends=self.shortcut_sends.currentIndex(),
+            connect_at_start=int(self.connect_at_start.isChecked()),
         )
 
 

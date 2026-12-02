@@ -28,6 +28,9 @@ class Appearance:
     position: str = "hover"
     times: str = "hover"
     history_rows: int = 4
+    margin: str = "#3b3b3b"  # around the terminal
+    shortcut_sends: int = 0  # a shortcut of a command: 0 loads it into the input, 1 sends it
+    connect_at_start: int = 0
 
 
 class Settings:
@@ -53,7 +56,7 @@ class Settings:
         for name in ("position", "times"):
             if values[name] not in SHOWN:
                 values[name] = getattr(default, name)
-        for name in ("foreground", "background"):
+        for name in ("foreground", "background", "margin"):
             if not QColor(values[name]).isValid():
                 values[name] = getattr(default, name)
         return Appearance(**values)

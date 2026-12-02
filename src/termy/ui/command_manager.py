@@ -256,6 +256,7 @@ class CommandBrowser(QWidget):
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Command", "", "Shortcut", "Description"])
         self.tree.setIndentation(12)
+        self.setMinimumWidth(240)  # room for the Send column
         for column in (0, _SEND, 2):
             self.tree.header().setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.itemActivated.connect(self._on_activated)

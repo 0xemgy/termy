@@ -36,9 +36,10 @@ included libraries are in `_internal`.
 ## Projects
 A project file (`.termy`, JSON) holds one connection (TCP or CAN), line ending, local echo, terminal settings and the command
 catalog. For a second device, make a second project with **Save Project As**.
-- **File** menu: new, open, save as, recent projects, project settings, application settings (font, colours, cursor, number
-  of history rows). Both have **Restore Defaults**. Host, port, channel and identifiers are in the tool bar.
-- termy saves changes by itself. Without an argument it opens the last project.
+- **File** menu: new, open, save as, recent projects, project settings, application settings (font, colours also around the
+  terminal, cursor, number of history rows). Both have **Restore Defaults**. Host, port, channel and identifiers are in the tool bar.
+- termy saves changes by itself. Without an argument it opens the last project. It connects by itself at the start if that
+  is set in **File > Settings**.
 - Switching asks before it ends a connection, and clears the terminal.
 
 The format is described in `docs/architecture.md` §8. Projects contain no absolute paths and can be copied to another PC.
@@ -49,8 +50,10 @@ includes passwords.
 - **Commands > Manage Commands** edits the catalog of the project. The command alone is enough. Import
   adds commands that are not there yet.
 - **Commands > Command Sidebar** (also in **View**) shows the catalog by category and the recently used commands, with their
-  shortcuts. A double click loads one into the input, **Send** sends it at once. With placeholders, it is loaded instead.
-- A **shortcut** such as `Ctrl+1` or `F9` loads its command into the input. Only Enter sends it.
+  shortcuts. A double click loads one into the input, **Send** sends it at once. With placeholders, it is loaded instead. Sending
+  from here does not change the order.
+- A **shortcut** such as `Ctrl+1` or `F9` loads its command into the input, or sends it at once, as set in **File >
+  Settings**.
 - **Commands > Send Control Character** sends Ctrl+C, Ctrl+D, Ctrl+Z, Esc, Ctrl+S or Ctrl+Q alone, without line ending.
   Ctrl+C on the keyboard always copies.
 
@@ -95,7 +98,7 @@ ones when the mouse is elsewhere), or not at all.
 - **Snapshots** are taken before the device clears the screen, when it has been silent for a second, and after a marker
   sequence; see **File > Project Settings**. They are detected moments, not proof that the device has finished.
 - **Open Recording** plays it: play and pause, single events, previous and next snapshot, speed from 0.1x to max, jump with
-  the slider, export of all snapshots as text. It ends the connection, takes the place of the
+  the slider, export of all snapshots as text with project and times. It ends the connection, takes the place of the
   tool bar, and nothing can be sent until you close it.
 - `examples/demo.termyrec` is a recording of the demo device.
 - Recordings contain everything, including passwords. The format is described in `docs/architecture.md` §9.
@@ -105,7 +108,7 @@ Choose CAN in the tool bar, then channel and bitrate, and press **Connect**. Onl
 at a time.
 - **TX ID** is the identifier of the commands, **RX ID** that of the device's output. Both are hexadecimal, with or without
   0x. "ext" makes an identifier extended (29 bits). Above 0x7FF that happens by itself; if you select it, it stays selected.
-  Identifiers used before are in the list.
+  Identifiers used before are in the list; Up and Down go through them, Tab completes. The one of the project is bold.
 - **Adapter:** it is recognised by its device ID, because the channel names change when adapters are unplugged. If it is
   missing, termy selects none. Give your adapters different device IDs.
 - **Framing:** the payload bytes of the frames are the stream, up to 8 per frame and without padding. Lost frames can't be

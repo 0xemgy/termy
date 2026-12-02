@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,7 +20,7 @@ from termy.core.recording import Recording, load_recording
 from termy.term.screen import Screen
 from termy.term.snapshot import dump_snapshot
 from termy.transport.base import CanFrame, RxChunk, State, Transport
-from termy.ui import connection_bar, controller
+from termy.ui import connection_bar, controller, main_window
 from termy.ui.controller import Controller
 from termy.ui.main_window import MainWindow
 from termy.ui.player import Player, format_time
@@ -452,6 +455,47 @@ def test_saving_also_works_while_recording(window: MainWindow, tmp_path: Path) -
     (tmp_path / "file").write_text("")
     window.save_recording(tmp_path / "file" / "x")
     assert "could not be saved" in window.command_panel.feedback.text()
+
+
+def test_exported_text_names_project_and_times(qtbot: QtBot) -> None:
+    started = datetime(2026, 12, 2, 15, 0, 0).astimezone()
+    taken = datetime(2026, 12, 2, 15, 9, 0).astimezone()
+    screen = dump_snapshot(Screen(5, 1))
+
+    def snap(t: float, **fields: Any) -> dict[str, Any]:
+        return {"t": int(t * 1e9), "e": "snap", "why": "manual", "screen": screen, **fields}
+
+    def titles(header: dict[str, Any]) -> list[str]:
+        events = [snap(1), {"t": 0, "e": "pause"}, snap(2), snap(3, at=taken.isoformat())]
+        text = Player(Recording(header, events, snapshots=[0, 2, 3])).text()
+        return [row for row in text.split("\n") if row]
+
+    header = {"project": {"name": "Motor ECU"}, "started": started.isoformat()}
+    assert titles(header) == [
+        "Project: Motor ECU",
+        "Recorded: 2026-12-02 15:00:00",
+        "--- snapshot 1, 2026-12-02 15:00:01, 00:01.000, manual ---",
+        "--- snapshot 2, 00:02.000, manual ---",
+        "--- snapshot 3, 2026-12-02 15:09:00, 00:03.000, manual ---",
+    ]
+    damaged: dict[str, Any] = {"project": 5, "started": "x"}
+    assert titles(damaged)[0] == "--- snapshot 1, 00:01.000, manual ---"
+
+
+def test_the_export_suggests_a_name_with_project_and_time(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = record(window)
+    monkeypatch.setattr(window, "ask", lambda text: True)
+    window.open_recording(path)
+    names: list[str] = []
+    dialog = SimpleNamespace(getSaveFileName=lambda *args: (names.append(args[2]), ("", ""))[1])
+    monkeypatch.setattr(main_window, "QFileDialog", dialog)
+    window._export_snapshots()
+    assert re.fullmatch(r"Motor_ECU-\d{8}-\d{6}-snapshots\.txt", names[0])
+    player = window.player
+    assert player is not None
+    assert "at" in player.recording.events[player.recording.snapshots[0]]
 
 
 def test_snapshots_are_exported(window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

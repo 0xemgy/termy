@@ -218,7 +218,7 @@ def test_view_moves_on_when_its_lines_are_dropped(qtbot: QtBot) -> None:
 
 
 def test_grid_size_does_not_depend_on_the_window(rig: Rig) -> None:
-    rig.widget.setMinimumHeight(0)
+    rig.widget.setMinimumSize(0, 0)
     for size in ((1200, 800), (100, 60), (900, 500)):
         rig.widget.resize(*size)
         rig.qtbot.wait(20)
@@ -252,9 +252,21 @@ def test_the_grid_is_centred_in_a_wide_window_and_never_cut_off_on_the_left(rig:
         rig.left = rig.widget._left
         rig.drag((0, 0), (0, 5))
         assert rig.copied() == "hello"
+    rig.widget.setMinimumWidth(0)
     rig.widget.resize(100, 500)
     rig.qtbot.waitUntil(lambda: rig.widget.horizontalScrollBar().maximum() > 0)
     assert rig.widget._left == 0
+
+
+def test_a_window_can_not_be_too_small_for_the_grid(rig: Rig) -> None:
+    for cols in (20, 40):
+        rig.widget.resize_screen(cols, 6)
+        rig.widget.resize(10, 10)
+        rig.qtbot.wait(20)
+        assert rig.widget.horizontalScrollBar().maximum() == 0
+        assert rig.widget._shown_rows == 6
+    rig.widget.resize_screen(1000, 6)
+    assert rig.widget.minimumWidth() < rig.widget.screen().availableGeometry().width()
 
 
 def test_copy_as_html_keeps_colours_and_escapes(rig: Rig) -> None:

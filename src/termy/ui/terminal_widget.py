@@ -27,7 +27,8 @@ from termy.term.selection import Position, Selection, Unit
 from termy.ui.fonts import monospaced
 
 FRAME_MS = 16
-_MARGIN_SHARE = 0.16
+_MARGIN = QColor("#3b3b3b")  # around the grid
+_OTHER_WIDTH = 320  # pixels for the sidebar and the frame of the window
 _OTHER_HEIGHT = 320  # pixels for title bar, menus, tool bars, command line and status bar
 _FOREGROUND, _BACKGROUND = QColor("#d4d4d4"), QColor("#1e1e1e")
 _SELECTION_FG, _SELECTION_BG = QColor("#ffffff"), QColor("#264f78")
@@ -74,8 +75,7 @@ class TerminalWidget(QAbstractScrollArea):
         self._following = True  # show the newest lines
         self._top = 0  # absolute number of the first shown line
         self._painted_scrolled = screen.scrolled
-        self._fg, self._bg = _FOREGROUND, _BACKGROUND
-        self._margin = _blend(self._bg, self._fg)
+        self._fg, self._bg, self._margin = _FOREGROUND, _BACKGROUND, _MARGIN
         self._cursor_style = "block"
         self._show_cursor = True
         self._clicks = 0
@@ -114,15 +114,17 @@ class TerminalWidget(QAbstractScrollArea):
         self.viewport().update()
 
     def _fit(self) -> None:
-        """Ask for enough room for all rows, as far as the screen of the PC allows it."""
-        wanted = self.model.rows * self._cell_height
-        screen = self.screen()
-        available = screen.availableGeometry().height() - _OTHER_HEIGHT if screen else wanted
-        self.setMinimumHeight(max(3 * self._cell_height, min(wanted, available)))
+        """Ask for enough room for all rows and columns, as far as the screen of the PC allows it."""
+        height = self.model.rows * self._cell_height
+        width = self.model.cols * self._cell_width + self.verticalScrollBar().sizeHint().width()
+        if screen := self.screen():
+            available = screen.availableGeometry()
+            height = min(height, available.height() - _OTHER_HEIGHT)
+            width = min(width, available.width() - _OTHER_WIDTH)
+        self.setMinimumSize(max(10 * self._cell_width, width), max(3 * self._cell_height, height))
 
-    def set_colors(self, foreground: str, background: str) -> None:
-        self._fg, self._bg = QColor(foreground), QColor(background)
-        self._margin = _blend(self._bg, self._fg)
+    def set_colors(self, foreground: str, background: str, margin: str) -> None:
+        self._fg, self._bg, self._margin = QColor(foreground), QColor(background), QColor(margin)
         self.viewport().update()
 
     def set_cursor_style(self, style: str) -> None:
@@ -439,17 +441,6 @@ class TerminalWidget(QAbstractScrollArea):
         menu.addSeparator()
         menu.addAction(clear)
         return menu
-
-
-def _blend(color: QColor, other: QColor) -> QColor:
-    """A little of the other colour."""
-
-    def mix(a: int, b: int) -> int:
-        return round(a + (b - a) * _MARGIN_SHARE)
-
-    return QColor(
-        mix(color.red(), other.red()), mix(color.green(), other.green()), mix(color.blue(), other.blue())
-    )
 
 
 def _color(value: int | None, default: QColor) -> QColor:

@@ -68,6 +68,7 @@ def test_channels_in_use_are_marked(qtbot: QtBot, monkeypatch: pytest.MonkeyPatc
 def test_connecting_is_possible_in_a_narrow_window(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
     w = Window(qtbot, monkeypatch, [ADAPTER])
     w.window.setMinimumWidth(0)
+    w.window.terminal.setMinimumWidth(0)
     w.window.resize(400, 500)
     qtbot.wait(50)
     assert w.bar.connect_button.isVisible()
@@ -451,6 +452,113 @@ def test_used_identifiers_are_offered_again(qtbot: QtBot, monkeypatch: pytest.Mo
     box.activated.emit(1)
     assert (box.currentText(), again.connection.tx_extended.isChecked()) == ("0x18DA10F1", True)
     again.close()
+
+
+class Ids:
+    """The TX field with three identifiers used before; 0x600 is stored in the project."""
+
+    def __init__(self, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.w = Window(qtbot, monkeypatch, [ADAPTER])
+        self.qtbot = qtbot
+        self.box, self.extended = self.w.bar.tx_id, self.w.bar.tx_extended
+        self.w.bar.set_identifiers(["0x18DA10F1 ext", "0x123", "0x12 ext"], [])
+        self.box.setFocus()
+
+    def press(self, key: Qt.Key, modifier: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier) -> str:
+        self.qtbot.keyClick(self.box, key, modifier)
+        return self.shown
+
+    @property
+    def shown(self) -> str:
+        return self.box.currentText() + (" ext" if self.extended.isChecked() else "")
+
+    def type(self, text: str) -> None:
+        self.box.edit.selectAll()
+        self.qtbot.keyClicks(self.box.edit, text)
+
+
+@pytest.fixture
+def ids(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> Ids:
+    return Ids(qtbot, monkeypatch)
+
+
+def test_up_and_down_go_through_the_used_identifiers(ids: Ids) -> None:
+    up, down = Qt.Key.Key_Up, Qt.Key.Key_Down
+    assert ids.press(down) == "0x600"
+    assert [ids.press(up) for _ in range(4)] == ["0x18DA10F1 ext", "0x123", "0x12 ext", "0x12 ext"]
+    assert [ids.press(down) for _ in range(4)] == ["0x123", "0x18DA10F1 ext", "0x600", "0x600"]
+    ids.press(up)
+    assert ids.press(Qt.Key.Key_Escape) == "0x600"
+    ids.type("7")
+    assert [ids.press(up), ids.press(down)] == ["0x600", "7"], "what was typed comes back"
+    assert ids.w.window.project.can.tx_id == 0x600, "nothing is stored before leaving the field"
+
+
+def test_a_selected_ext_comes_back_with_what_was_typed(ids: Ids) -> None:
+    ids.type("123")
+    ids.extended.click()
+    ids.box.setFocus()
+    assert ids.shown == "0x123 ext"
+    assert [ids.press(Qt.Key.Key_Up) for _ in range(3)] == ["0x18DA10F1 ext", "0x123", "0x12 ext"]
+    assert ids.press(Qt.Key.Key_Escape) == "0x123 ext"
+    ids.type("5")
+    assert ids.shown == "5 ext", "it stays selected"
+
+
+def test_an_identifier_found_with_the_keys_is_stored_when_leaving(ids: Ids) -> None:
+    ids.press(Qt.Key.Key_Up)
+    ids.press(Qt.Key.Key_Up)
+    ids.press(Qt.Key.Key_Up)
+    ids.w.window.command_panel.input.setFocus()
+    ids.qtbot.waitUntil(lambda: ids.w.window.project.can.tx_id == 0x12)
+    assert ids.w.window.project.can.tx_extended
+
+
+def test_tab_completes_identifiers(ids: Ids) -> None:
+    tab = Qt.Key.Key_Tab
+    ids.type("1")
+    assert [ids.press(tab) for _ in range(4)] == ["0x18DA10F1 ext", "0x123", "0x12 ext", "0x18DA10F1 ext"]
+    assert ids.press(Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier) == "0x12 ext"
+    assert ids.press(Qt.Key.Key_Escape) == "1"
+    ids.type("da1")
+    assert ids.press(tab) == "0x18DA10F1 ext"
+    assert QApplication.focusWidget() in (ids.box, ids.box.edit)
+    ids.press(tab)
+    assert QApplication.focusWidget() not in (ids.box, ids.box.edit), "nothing left to complete"
+
+
+def test_tab_moves_the_focus_if_nothing_matches_or_was_typed(ids: Ids) -> None:
+    ids.press(Qt.Key.Key_Tab)
+    assert QApplication.focusWidget() not in (ids.box, ids.box.edit)
+    ids.box.setFocus()
+    ids.type("77")
+    ids.press(Qt.Key.Key_Tab)
+    assert QApplication.focusWidget() not in (ids.box, ids.box.edit)
+    assert ids.box.currentText() == "0x77"
+
+
+def test_the_identifier_of_the_project_is_highlighted(ids: Ids) -> None:
+    def bold() -> list[str]:
+        fonts = [
+            (ids.box.itemText(i), ids.box.itemData(i, Qt.ItemDataRole.FontRole))
+            for i in range(ids.box.count())
+        ]
+        return [text for text, font in fonts if font and font.bold()]
+
+    assert bold() == ["0x600"], "also if it was never used"
+    assert ids.box.edit.font().bold()
+    ids.press(Qt.Key.Key_Up)
+    assert not ids.box.edit.font().bold()
+    ids.press(Qt.Key.Key_Down)
+    assert ids.box.edit.font().bold()
+    ids.extended.setChecked(True)
+    assert not ids.box.edit.font().bold(), "0x600 extended is another one"
+    ids.extended.setChecked(False)
+    ids.type("123")
+    ids.press(Qt.Key.Key_Tab)
+    ids.w.window.command_panel.input.setFocus()
+    ids.qtbot.waitUntil(lambda: bold() == ["0x123"])
+    assert ids.box.edit.font().bold()
 
 
 def test_settings_belong_to_the_project_without_connecting(

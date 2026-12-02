@@ -113,7 +113,7 @@ class MainWindow(QMainWindow):
         self.command_panel.add_requested.connect(self._add_to_catalog)
         self.terminal.focus_input.connect(self.command_panel.input.setFocus)
         self.browser.loaded.connect(self.command_panel.load)
-        self.browser.send_requested.connect(self._send_from_sidebar)
+        self.browser.send_requested.connect(self._send_at_once)
         QApplication.instance().focusChanged.connect(self._update_hint)  # type: ignore[union-attr]
         self._apply_appearance(self.settings.appearance)
         self._show_project()
@@ -146,6 +146,14 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self._recording_label)
         self._position_label = QLabel()
         self.statusBar().addPermanentWidget(self._position_label)
+        for widget in (
+            self._connection_summary,
+            self.can_status,
+            self._hint,
+            self._recording_label,
+            self._position_label,
+        ):
+            widget.setContentsMargins(2, 0, 8, 0)  # room before the separator of the status bar
 
     def _dock(self, title: str, name: str, widget: QWidget) -> QDockWidget:
         dock = QDockWidget(title)
@@ -257,7 +265,8 @@ class MainWindow(QMainWindow):
             sequence = QKeySequence(command.shortcut)
             used.add(sequence.toString())
             shortcut = QShortcut(sequence, self)
-            shortcut.activated.connect(lambda text=command.command: self.command_panel.load(text))
+            shortcut.setAutoRepeat(False)  # holding the keys must not send again and again
+            shortcut.activated.connect(lambda text=command.command: self._on_shortcut(text))
             self._shortcuts.append(shortcut)
 
     def _show_recent_commands(self) -> None:
@@ -385,8 +394,8 @@ class MainWindow(QMainWindow):
     def start_recording(self) -> None:
         if self.controller.recorder or self.player:
             return
-        name = re.sub(r"[^\w-]+", "_", self.project.name) or "recording"
-        path = home() / "recordings" / f"{name}-{datetime.now():%Y%m%d-%H%M%S-%f}.termyrec"
+        name = f"{_file_name(self.project.name)}-{datetime.now():%Y%m%d-%H%M%S-%f}.termyrec"
+        path = home() / "recordings" / name
         header = {
             "project": {"id": self.project.id, "name": self.project.name},
             "transport": f"{self.connection.kind} {self.connection.target}",
@@ -495,9 +504,12 @@ class MainWindow(QMainWindow):
         self._show_recording()
 
     def _export_snapshots(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Export Snapshots", "snapshots.txt", "Text (*.txt)")
-        if path:
-            self.export_snapshots(Path(path))
+        if self.player:
+            started = f"-{self.player.started:%Y%m%d-%H%M%S}" if self.player.started else ""
+            name = f"{_file_name(self.player.project)}{started}-snapshots.txt"
+            path, _ = QFileDialog.getSaveFileName(self, "Export Snapshots", name, "Text (*.txt)")
+            if path:
+                self.export_snapshots(Path(path))
 
     def export_snapshots(self, path: Path) -> None:
         if self.player is None:
@@ -520,7 +532,7 @@ class MainWindow(QMainWindow):
         self.terminal.set_font(
             QFont(a.font_family, a.font_size) if a.font_family else monospaced(a.font_size)
         )
-        self.terminal.set_colors(a.foreground, a.background)
+        self.terminal.set_colors(a.foreground, a.background, a.margin)
         self.terminal.set_cursor_style(a.cursor)
         self.terminal.set_cursor_shown(bool(a.show_cursor))
         self._cursor_action.setChecked(bool(a.show_cursor))
@@ -598,6 +610,15 @@ class MainWindow(QMainWindow):
         self.controller.connect_to(transport)
         self.command_panel.input.setFocus()
 
+    def connect_at_start(self) -> None:
+        """One try, if that is set and a project was loaded."""
+        if not self._appearance.connect_at_start or not self.file.path.exists():
+            return
+        if self.connection.connect_button.isEnabled():
+            self._toggle_connection()
+        else:
+            self.command_panel.show_error("Not connected at start: the adapter of the project was not found.")
+
     def _transport(self) -> TcpTransport | CanTransport:
         bar, project = self.connection, self.project
         if bar.kind == TCP:
@@ -620,6 +641,7 @@ class MainWindow(QMainWindow):
             project.can = bar.can(project.can)
         if (project.transport, project.tcp, project.can) != before:
             self._save_project()
+        bar.mark_stored(project.can)
 
     def _on_state(self, state: State) -> None:
         name = f"{self.connection.kind.upper()}: "
@@ -642,14 +664,22 @@ class MainWindow(QMainWindow):
             self.command_panel.accepted(command)
             self._show_recent_commands()
 
-    def _send_from_sidebar(self, command: str) -> None:
-        """What is being typed stays. A command with placeholders has to be filled in first."""
+    def _on_shortcut(self, command: str) -> None:
+        if self._appearance.shortcut_sends:
+            self._send_at_once(command)
+        else:
+            self.command_panel.load(command)
+
+    def _send_at_once(self, command: str) -> None:
+        """What is being typed stays. A command with placeholders has to be filled in first.
+
+        The recently used commands keep their order: they must not move under the mouse.
+        """
         if PLACEHOLDER.search(command):
             self.command_panel.load(command)
             return
         if self.controller.send(command + LINE_ENDINGS[self.project.line_ending]):
             self.command_panel.remember(command)
-            self._show_recent_commands()
         self.command_panel.input.setFocus()
 
     def closeEvent(self, event: QCloseEvent) -> None:
@@ -660,6 +690,11 @@ class MainWindow(QMainWindow):
         self._channel.close()
         self.settings.save_window(self.saveGeometry(), self.saveState())
         super().closeEvent(event)
+
+
+def _file_name(project: str) -> str:
+    """The name of a project as part of a file name."""
+    return re.sub(r"[^\w-]+", "_", project) or "recording"
 
 
 def _problem_text(file: ProjectFile) -> str:
