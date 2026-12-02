@@ -26,7 +26,7 @@ class CanTransport(Transport):
 
     def open(self) -> None:
         self._set_state(State.CONNECTING)
-        self._channel.open(self.config.channel, self.config.bitrate)
+        self._channel.open(self.config.channel, self.config.bitrate, self.config.device_id)
 
     def close(self) -> None:
         self._channel.close()

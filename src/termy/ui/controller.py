@@ -9,7 +9,7 @@ from termy.term.screen import Screen
 from termy.transport.base import RxChunk, State, Transport
 
 
-class SessionController(QObject):
+class Controller(QObject):
     screen_changed = Signal()
     state_changed = Signal(object)  # State
     error = Signal(str)
@@ -18,8 +18,14 @@ class SessionController(QObject):
         super().__init__(parent)
         self._screen = screen
         self._encoding = encoding
+        self._local_echo = False
         self._parser = Parser(screen, encoding)
         self._transport: Transport | None = None
+
+    def configure(self, encoding: str, local_echo: bool) -> None:
+        self._encoding = encoding
+        self._local_echo = local_echo
+        self._parser = Parser(self._screen, encoding)
 
     @property
     def state(self) -> State:
@@ -57,7 +63,12 @@ class SessionController(QObject):
         if self._transport is None:
             self.error.emit("Not connected. Nothing was sent.")
             return False
-        return self._transport.send(data)
+        if not self._transport.send(data):
+            return False
+        if self._local_echo:
+            self._parser.feed(text.rstrip("\r\n").encode(self._encoding) + b"\r\n")
+            self.screen_changed.emit()
+        return True
 
     def _on_received(self, chunk: RxChunk) -> None:
         self._parser.feed(chunk.data)

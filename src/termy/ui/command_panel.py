@@ -271,6 +271,11 @@ class HistoryStrip(QListWidget):
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_menu)
 
+    def set_rows(self, rows: int, entries: list[str]) -> None:
+        self._rows = rows
+        self.setFixedHeight(rows * self._row_height + 2)
+        self.show_entries(entries)
+
     def show_entries(self, entries: list[str]) -> None:
         self.clear()
         for entry in entries[-self._rows :]:
@@ -323,13 +328,13 @@ class CommandPanel(QWidget):
         layout.addWidget(self.feedback)
         layout.addLayout(row)
 
-        self.strip.loaded.connect(self._load)
+        self.strip.loaded.connect(self.load)
         self.strip.add_requested.connect(self.add_requested)
         self.input.submitted.connect(self._submit)
         self.input.add_to_catalog.connect(self._add_current)
         self.line_ending.currentTextChanged.connect(self.line_ending_changed)
 
-    def set_session(self, catalog: Callable[[], Catalog], history: History, line_ending: str) -> None:
+    def set_project(self, catalog: Callable[[], Catalog], history: History, line_ending: str) -> None:
         self.input.catalog = catalog
         self.input.history = history
         self.strip.show_entries(history.entries)
@@ -357,7 +362,8 @@ class CommandPanel(QWidget):
         self.input.clear()
         self.feedback.hide()
 
-    def _load(self, entry: str) -> None:
+    def load(self, entry: str) -> None:
+        """Put a command into the input. It is not sent."""
         self.input.history.leave()
         self.input.replace_text(entry)
         self.input.setFocus()

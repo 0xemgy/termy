@@ -26,7 +26,11 @@ TERMINAL = [
     ("Ctrl+C, Ctrl+A", "Copy, select the screen"),
     ("Esc", "Go to the input"),
 ]
-WINDOW = [("F1", "This overview"), ("F6", "Go to the input")]
+WINDOW = [
+    ("F1", "This overview"),
+    ("F6", "Go to the input"),
+    ("Ctrl+N, Ctrl+O, Ctrl+S", "New project, open project, save project"),
+]
 
 INPUT_HINT = (
     "Tab complete · ↑↓ history · Ctrl+R search · Ctrl+D add to catalog · Ctrl+L clear · F1 all shortcuts"

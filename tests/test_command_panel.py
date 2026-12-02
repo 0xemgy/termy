@@ -29,7 +29,7 @@ class Rig:
         self.history = History()
         for entry in history:
             self.history.add(entry)
-        self.panel.set_session(lambda: CATALOG, self.history, "CRLF")
+        self.panel.set_project(lambda: CATALOG, self.history, "CRLF")
         self.sent: list[str] = []
         self.added: list[str] = []
         self.online = True

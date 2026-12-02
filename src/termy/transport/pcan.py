@@ -59,6 +59,17 @@ def list_channels() -> list[ChannelInfo]:
     ]
 
 
+def device_id_of(channel: str) -> int | None:
+    """The device ID behind a channel name right now. The channel is not opened for that."""
+    try:
+        result, value = basic.PCANBasic().GetValue(
+            basic.PCAN_CHANNEL_NAMES[channel], basic.PCAN_DEVICE_NUMBER
+        )
+    except (OSError, KeyError):
+        return None
+    return int(value) if result == basic.PCAN_ERROR_OK else None
+
+
 class BusState(Enum):
     OK = "OK"
     LIGHT = "Bus light"
@@ -94,7 +105,13 @@ class Device(Protocol):
 
 
 class PcanDevice:
-    def __init__(self, channel: str, bitrate: int) -> None:
+    def __init__(self, channel: str, bitrate: int, device_id: int | None = None) -> None:
+        """With a device ID, the channel has to belong to that adapter. Nothing is opened otherwise."""
+        if device_id is not None and (found := device_id_of(channel)) != device_id:
+            actual = "no adapter" if found is None else f"the adapter with ID {found}"
+            raise ValueError(
+                f"{channel} is now {actual} instead of ID {device_id}. Select the adapter again."
+            )
         if bitrate not in PCAN_BITRATES:  # python-can would silently use 500 kbit/s
             raise ValueError(f"{bitrate} bit/s is not supported by PCAN")
         self._bus = PcanBus(channel=channel, bitrate=bitrate)
@@ -141,7 +158,9 @@ class PcanChannel(QObject):
     was_reset = Signal()
 
     def __init__(
-        self, open_device: Callable[[str, int], Device] = PcanDevice, parent: QObject | None = None
+        self,
+        open_device: Callable[[str, int, int | None], Device] = PcanDevice,
+        parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self._open_device = open_device
@@ -153,14 +172,18 @@ class PcanChannel(QObject):
         self._stats = BusStats()
         self._sent_at: float | None = None  # oldest frame that may not be acknowledged
 
-    def open(self, channel: str, bitrate: int) -> None:
-        """Returns at once; `opened` or `closed` follows."""
+    def open(self, channel: str, bitrate: int, device_id: int | None = None) -> None:
+        """Returns at once; `opened` or `closed` follows.
+
+        Channel names change when adapters are unplugged. With a device ID, the channel is never opened, or
+        reopened after a reset or a discard, on another adapter.
+        """
         if self._thread and self._thread.is_alive():
             raise RuntimeError("the channel is already open")
         self._stop.clear()
         self._reset.clear()
         self._thread = threading.Thread(
-            target=self._run, args=(channel, bitrate), name=f"pcan {channel}", daemon=True
+            target=self._run, args=(channel, bitrate, device_id), name=f"pcan {channel}", daemon=True
         )
         self._thread.start()
 
@@ -194,16 +217,16 @@ class PcanChannel(QObject):
 
     # ------------------------------------------------------------------ reader thread
 
-    def _run(self, channel: str, bitrate: int) -> None:
+    def _run(self, channel: str, bitrate: int, device_id: int | None) -> None:
         reason = ""
         try:
-            self._connect(channel, bitrate)
+            self._connect(channel, bitrate, device_id)
             self.opened.emit()
             while not self._stop.is_set():
                 if self._reset.is_set():
                     self._disconnect()
                     self._reset.clear()
-                    self._connect(channel, bitrate)
+                    self._connect(channel, bitrate, device_id)
                     self.was_reset.emit()
                 if self._device is None:  # bus-off: wait for the user
                     self._stop.wait(TICK)
@@ -220,8 +243,8 @@ class PcanChannel(QObject):
                 self._stats = BusStats()
             self.closed.emit(reason)
 
-    def _connect(self, channel: str, bitrate: int) -> None:
-        self._address = channel, bitrate
+    def _connect(self, channel: str, bitrate: int, device_id: int | None) -> None:
+        self._address = channel, bitrate, device_id
         self._open()
         with self._lock:
             self._load = BusLoad(bitrate)

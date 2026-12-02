@@ -1,6 +1,6 @@
 {
   "schema": "termy-project",
-  "version": 1,
+  "version": 2,
   "id": "5f0a6c1e-2c57-4b0c-9a0e-7a2f0c3b9d10",
   "name": "Demo",
   "description": "Matches tools/demo_device.py",
@@ -10,6 +10,15 @@
     "scrollback": 2000,
     "encoding": "utf-8"
   },
+  "transport": "tcp",
+  "tcp": {
+    "host": "127.0.0.1",
+    "port": 2323,
+    "timeout_ms": 5000,
+    "auto_reconnect": false,
+    "rx_buffer": 65536
+  },
+  "line_ending": "CRLF",
   "commands": [
     {
       "command": "motor start",
@@ -45,21 +54,6 @@
     {
       "command": "page log",
       "category": "Pages"
-    }
-  ],
-  "sessions": [
-    {
-      "id": "0e1b7a52-5d0f-4a55-8f8e-3a1f2d6c7b44",
-      "name": "Local",
-      "transport": "tcp",
-      "tcp": {
-        "host": "127.0.0.1",
-        "port": 2323,
-        "timeout_ms": 5000,
-        "auto_reconnect": false,
-        "rx_buffer": 65536
-      },
-      "line_ending": "CRLF"
     }
   ]
 }

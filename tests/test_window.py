@@ -177,7 +177,7 @@ def test_project_settings_are_used(qtbot: QtBot, tmp_path: Path, monkeypatch: py
     monkeypatch.setattr(connection_bar, "list_channels", lambda: [])
     path = tmp_path / "bench.termy"
     path.write_text(
-        '{"schema": "termy-project", "version": 1, "name": "Bench", "terminal": {"cols": 40, "rows": 10},'
+        '{"schema": "termy-project", "version": 2, "name": "Bench", "terminal": {"cols": 40, "rows": 10},'
         '"commands": [{"command": "version", "alias": "v"}]}'
     )
     window = MainWindow(project_path=path)
@@ -189,7 +189,7 @@ def test_project_settings_are_used(qtbot: QtBot, tmp_path: Path, monkeypatch: py
 
 
 @pytest.mark.parametrize(
-    "content", ["no json", '{"schema": "termy-project", "version": 1, "terminal": {"rows": "x"}}']
+    "content", ["no json", '{"schema": "termy-project", "version": 2, "terminal": {"rows": "x"}}']
 )
 def test_bad_project_is_explained_and_not_connected(
     qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str

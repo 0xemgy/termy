@@ -61,7 +61,7 @@ class Rig:
         self.channel.closed.connect(self.reasons.append)
         self.qtbot = qtbot
 
-    def _open(self, channel: str, bitrate: int) -> FakeDevice:
+    def _open(self, channel: str, bitrate: int, device_id: int | None) -> FakeDevice:
         self.devices.append(FakeDevice())
         return self.devices[-1]
 
@@ -247,7 +247,7 @@ def test_lost_adapter_closes_the_channel(rig: Rig) -> None:
 
 
 def test_failure_to_open_is_reported(qtbot: QtBot) -> None:
-    def fail(channel: str, bitrate: int) -> FakeDevice:
+    def fail(channel: str, bitrate: int, device_id: int | None) -> FakeDevice:
         raise can.CanInitializationError("no such channel")
 
     channel = PcanChannel(fail)
@@ -264,6 +264,40 @@ def test_close_is_quiet_and_allows_reopening(rig: Rig) -> None:
     rig.qtbot.waitUntil(lambda: rig.reasons == [""])
     rig.start()
     assert len(rig.devices) == 2
+
+
+@pytest.mark.parametrize(("found", "text"), [(255, "ID 255"), (None, "no adapter")])
+def test_another_adapter_is_never_opened(
+    monkeypatch: pytest.MonkeyPatch, found: int | None, text: str
+) -> None:
+    monkeypatch.setattr(pcan, "device_id_of", lambda channel: found)
+    monkeypatch.setattr(pcan, "PcanBus", lambda **options: pytest.fail("opened"))
+    with pytest.raises(ValueError, match=text):
+        PcanDevice("PCAN_USBBUS1", 500_000, 1)
+
+
+def test_reset_and_discard_check_the_adapter_again(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+    expected: list[int | None] = []
+
+    def open_device(channel: str, bitrate: int, device_id: int | None) -> FakeDevice:
+        expected.append(device_id)
+        if len(expected) > 1:
+            raise ValueError("PCAN_USBBUS1 is now another adapter")
+        return FakeDevice()
+
+    channel = PcanChannel(open_device)
+    with qtbot.waitSignal(channel.opened):
+        channel.open("PCAN_USBBUS1", 500_000, 1)
+    with qtbot.waitSignal(channel.closed) as blocker:
+        channel.reset()
+    assert expected == [1, 1]
+    assert blocker.args is not None
+    assert "another adapter" in blocker.args[0]
+    channel.close()
+
+
+def test_the_device_id_of_an_unknown_channel_is_none() -> None:
+    assert pcan.device_id_of("PCAN_NOTHING") is None
 
 
 def test_unknown_bitrate_is_refused() -> None:
@@ -413,3 +447,24 @@ def test_hw_unacknowledged_frames_never_arrive_later(qtbot: QtBot, adapters: tup
             b.channel.close()
     finally:
         a.channel.close()
+
+
+@pytest.mark.hardware
+def test_hw_device_id_check(qtbot: QtBot, adapters: tuple[str, str]) -> None:
+    ids = {c.channel: c.device_id for c in list_channels()}
+    if ids[adapters[0]] == ids[adapters[1]]:
+        pytest.skip("both adapters have the same device ID")
+    for channel in adapters:
+        assert pcan.device_id_of(channel) == ids[channel]
+    channel = PcanChannel()
+    with qtbot.waitSignal(channel.closed, timeout=3000) as blocker:
+        channel.open(adapters[0], 500_000, ids[adapters[1]])
+    assert blocker.args is not None
+    assert "Select the adapter again" in blocker.args[0]
+    channel.close()
+    with qtbot.waitSignal(channel.opened, timeout=3000):
+        channel.open(adapters[0], 500_000, ids[adapters[0]])
+    assert pcan.device_id_of(adapters[0]) == ids[adapters[0]], "also while it is open"
+    with qtbot.waitSignal(channel.was_reset, timeout=3000):
+        channel.reset()
+    channel.close()

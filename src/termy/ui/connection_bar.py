@@ -32,6 +32,7 @@ class ConnectionBar(QToolBar):
         super().__init__("Connection", parent)
         self.setObjectName("connection")
         self._state = State.DISCONNECTED
+        self._wanted: tuple[str | None, int | None] = (None, None)  # channel and device ID
 
         self.transport = QComboBox()
         self.transport.addItem("TCP", TCP)
@@ -77,6 +78,7 @@ class ConnectionBar(QToolBar):
         self.transport.currentIndexChanged.connect(self._on_transport)
         self.host.returnPressed.connect(self.toggled)
         self.refresh_button.clicked.connect(self.refresh)
+        self.channels.currentIndexChanged.connect(self._update_button)
         self.connect_button.clicked.connect(self.toggled)
         self.refresh()
         self._on_transport()
@@ -90,13 +92,26 @@ class ConnectionBar(QToolBar):
         extended.setToolTip(f"{name} uses an extended (29-bit) identifier")
         return edit, extended
 
-    def show_can(self, config: CanConfig) -> None:
-        """Select the adapter by its device ID if that is unique, otherwise by its channel."""
+    def _select_adapter(self) -> None:
+        """The wanted one, by its device ID if that is unique, otherwise by its channel; or none.
+
+        Never another one instead: commands would reach another device.
+        """
+        channel, device_id = self._wanted
+        if not channel:  # no choice so far
+            self.channels.setCurrentIndex(0 if self.channels.count() else -1)
+            return
         ids = [self.channels.itemData(i, DEVICE_ID) for i in range(self.channels.count())]
-        same_id = [i for i, device_id in enumerate(ids) if device_id == config.device_id]
-        index = same_id[0] if len(same_id) == 1 else self.channels.findData(config.channel)
-        if index >= 0:
-            self.channels.setCurrentIndex(index)
+        same_id = [i for i, found in enumerate(ids) if found == device_id]
+        index = same_id[0] if len(same_id) == 1 else self.channels.findData(channel)
+        if index >= 0 and device_id is not None and ids[index] != device_id:
+            index = -1
+        self.channels.setCurrentIndex(index)
+
+    def show_can(self, config: CanConfig) -> None:
+        if config.channel:
+            self._wanted = config.channel, config.device_id
+        self._select_adapter()
         self.bitrates.setCurrentIndex(max(0, self.bitrates.findData(config.bitrate)))
         self.tx_id.setText(f"{config.tx_id:X}")
         self.tx_extended.setChecked(config.tx_extended)
@@ -108,7 +123,9 @@ class ConnectionBar(QToolBar):
         return replace(
             old,
             channel=self.channels.currentData() or old.channel,
-            device_id=self.channels.currentData(DEVICE_ID) if self.channels.count() else old.device_id,
+            device_id=old.device_id
+            if self.channels.currentIndex() < 0
+            else self.channels.currentData(DEVICE_ID),
             bitrate=self.bitrates.currentData(),
             tx_id=_hex("TX", self.tx_id.text()),
             tx_extended=self.tx_extended.isChecked(),
@@ -145,13 +162,15 @@ class ConnectionBar(QToolBar):
         self._update_button()
 
     def refresh(self) -> None:
-        selected = self.channels.currentData()
+        if self.channels.currentIndex() >= 0:
+            self._wanted = self.channels.currentData(), self.channels.currentData(DEVICE_ID)
         self.channels.clear()
         for c in list_channels():
             text = f"{c.channel} – {c.name}, ID {c.device_id}" + ("" if c.available else " (in use)")
             self.channels.addItem(text, c.channel)
             self.channels.setItemData(self.channels.count() - 1, c.device_id, DEVICE_ID)
-        self.channels.setCurrentIndex(max(0, self.channels.findData(selected)))
+        self.channels.setPlaceholderText("Select an adapter" if self.channels.count() else "No adapter found")
+        self._select_adapter()
         self._update_button()
 
     def _on_transport(self) -> None:
@@ -161,7 +180,7 @@ class ConnectionBar(QToolBar):
         self._update_button()
 
     def _update_button(self) -> None:
-        possible = self.kind == TCP or self.channels.count() > 0
+        possible = self.kind == TCP or self.channels.currentIndex() >= 0
         self.connect_button.setEnabled(self._state is not State.DISCONNECTED or possible)
 
 

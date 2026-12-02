@@ -5,8 +5,7 @@ Reasons and alternatives are in [decisions.md](decisions.md), the plan and open 
 [pcan.md](pcan.md), throughput in [performance.md](performance.md).
 
 **Implemented:** `term`, `core` without recording and refresh detection, `can`, `transport`,
-`ui/connection_bar.py`, `ui/can_panel.py`, `ui/terminal_widget.py`, `ui/command_panel.py`, `ui/controller.py` without
-recorder and player, `ui/main_window.py`, the demo device. Everything else is the agreed design. Statements
+`ui` without recorder and player, the demo device. Everything else is the agreed design. Statements
 marked **(validate)** are not yet confirmed.
 
 ---
@@ -17,7 +16,7 @@ termy connects to one device at a time, shows its VT100 output on a character gr
 
 ```
  TCP ──── TcpTransport (QTcpSocket) ───────┐
-                                           ├── RxChunk ──► SessionController
+                                           ├── RxChunk ──► Controller
  PCAN ─── CanTransport (reader thread) ────┘                 │
             └ CanStreamCodec                                 ├─ 1. Recorder ────► .termyrec
                                                              ├─ 2. Terminal (parser + screen) ──► TerminalWidget
@@ -26,7 +25,7 @@ termy connects to one device at a time, shows its VT100 output on a character gr
  Player (.termyrec) ── RX events ──► Terminal
 ```
 
-- `SessionController` is the only place where transport, terminal and recorder meet.
+- `Controller` is the only place where transport, terminal and recorder meet.
 - The recorder sees each chunk **before** the terminal, so a terminal bug can't lose raw data.
 - Playback replaces the transport and feeds the same `Terminal`, so it needs no hardware.
 
@@ -40,7 +39,7 @@ src/termy/
         history.py           command history, navigation, search
         completion.py        ranking of suggestions
         files.py             termy home, atomic writing
-        project.py           Project, Session, validation, migration
+        project.py           Project, validation, migration
         recording.py         .termyrec writer and reader
         refresh.py           refresh detection
     term/                    no Qt
@@ -60,10 +59,12 @@ src/termy/
         connection_bar.py    choice of TCP or CAN, its settings, one Connect button
         main_window.py       window, menus, status bar, hint bar
         shortcuts.py         texts of the hint bar and the F1 overview
-        controller.py        SessionController, Player
+        controller.py        Controller, Player
         terminal_widget.py   painting, selection, clipboard
         command_panel.py     history strip, input line, popup
-        dialogs.py           session, command manager, settings
+        command_manager.py   command manager (dialog), command browser (dock)
+        dialogs.py           project and application settings
+        settings.py          application settings in an INI file
 tools/demo_device.py         TCP server that behaves like an ECU with a VT100 screen
 tests/  examples/
 ```
@@ -82,16 +83,15 @@ Frozen dataclasses with explicit validation. No validation library.
 | Model | Fields |
 |---|---|
 | `RxChunk` | `data: bytes`, `t_ns: int` (monotonic), `frames` (CAN metadata, empty for TCP) |
-| `Command` | `command`, `alias`, `description`, `category` (`shortcut`: phase 5) |
+| `Command` | `command`, `alias`, `description`, `category`, `shortcut` |
 | `TerminalConfig` | `cols=80`, `rows=23`, `scrollback=2000`, `encoding`, font, colours, cursor |
 | `TcpConfig` | `host`, `port`, `timeout_ms`, `auto_reconnect`, `rx_buffer` |
 | `CanConfig` | `channel`, `device_id`, `bitrate`, `tx_id`, `tx_extended`, `rx_id`, `rx_extended` |
-| `Session` | `id` (UUID), `name`, `transport`, `tcp` or `can`, `terminal` overrides, `line_ending`, `local_echo`, `commands` |
-| `Project` | `schema`, `version`, `id`, `name`, `description`, `terminal`, `commands`, `sessions`, `default_session` |
+| `Project` | `schema`, `version`, `id` (UUID), `name`, `description`, `terminal`, `transport`, `tcp`, `can`, `line_ending`, `local_echo`, `commands` |
 | `Snapshot` | time, reason, size, cursor, rows as runs of (text, attributes) |
 
-Session commands extend the project catalog and override an entry with the same alias or command. Runtime state
-(socket, connection state, statistics) lives only in `SessionController` and is never persisted.
+There are no sessions: one project is one device or connection (ADR-018). Runtime state
+(socket, connection state, statistics) lives only in `Controller` and is never persisted.
 
 ## 4. Transport interface
 
@@ -141,7 +141,9 @@ disconnected.
   - *Bus-off:* the channel is closed until the user resets. Sending is refused, and the command stays in the input.
 - **Bus load** comes from the exact bit length of received and sent frames (up to 50 per update, extrapolated), averaged
   over 1 s. Error frames and repetitions are not included.
-- **A lost adapter** is recognised by its status code and closes the channel **(validate: never unplugged in a test)**.
+- **A lost adapter** is recognised by its status code and closes the channel.
+- **The adapter is checked** by its device ID before every opening, also after a reset or a discard. If the channel name
+  belongs to another adapter, nothing is opened (ADR-019).
 - **Bitrate** is checked against python-can's list, because an unknown value silently becomes 500 kbit/s.
 - If queuing fails, e.g. with a full transmit queue, the rest of the command is not sent and the error is shown.
 
@@ -173,7 +175,7 @@ Three layers: **parser** (bytes to actions), **screen** (grid and state), **widg
 - Our own state machine: ground, escape, CSI, OSC, DCS, ignore. It works on bytes and keeps its state between chunks.
 - Unknown sequences are consumed completely and counted, so they never appear as text.
 - CAN, SUB and ESC abort a running sequence. Parameters are limited in number and size.
-- Printable bytes are decoded with the session's encoding: `utf-8` with replacement (default), `latin-1` or `cp437`.
+- Printable bytes are decoded with the project's encoding: `utf-8` with replacement (default), `latin-1` or `cp437`.
 
 **Screen**
 - Our own grid (ADR-015): two lists per row, characters and attributes. It tracks the rows changed since the last
@@ -217,7 +219,7 @@ Three layers: **parser** (bytes to actions), **screen** (grid and state), **widg
 - **Quick add:** Ctrl+D, or the context menu of a history entry, adds the line to the catalog without a dialog. termy
   can't know whether a command worked, so this stays the user's decision.
 - **Ctrl+R** searches the history while typing. Enter takes a hit over, a second Enter sends it.
-- **History** is per session and stored in termy home, not in the project file (ADR-008). It stores what was sent.
+- **History** is per project and stored in termy home, not in the project file (ADR-008). It stores what was sent.
 - **Shortcuts** are shown in a one-line hint bar that depends on the focused widget, and in full with F1. F6 focuses
   the input from anywhere.
 
@@ -228,42 +230,47 @@ One JSON file per project, with stable order and indentation, so it can be versi
 ```json
 {
   "schema": "termy-project",
-  "version": 1,
+  "version": 2,
   "id": "0b0f3c9e-6a0e-4a43-9a52-3d1f3f6c5a11",
   "name": "Motor ECU",
-  "terminal": { "cols": 80, "rows": 23 },
+  "terminal": { "cols": 80, "rows": 23, "scrollback": 2000, "encoding": "utf-8" },
+  "transport": "can",
+  "tcp": {
+    "host": "127.0.0.1", "port": 2323,
+    "timeout_ms": 5000, "auto_reconnect": false, "rx_buffer": 65536
+  },
+  "can": {
+    "channel": "PCAN_USBBUS1", "device_id": 1, "bitrate": 500000,
+    "tx_id": "0x600", "tx_extended": false, "rx_id": "0x18DA10F1", "rx_extended": true
+  },
+  "line_ending": "CRLF",
   "commands": [
     { "command": "motor start", "alias": "start", "category": "Motor" },
     { "command": "digital_in set <name> <value>" }
-  ],
-  "sessions": [
-    {
-      "id": "7c5f5d1e-90a4-4f0e-8c9b-1b8d6a7b1a02",
-      "name": "Bench",
-      "transport": "can",
-      "can": {
-        "channel": "PCAN_USBBUS1", "bitrate": 500000,
-        "tx_id": "0x600", "tx_extended": false, "rx_id": "0x18DA10F1", "rx_extended": true
-      },
-      "line_ending": "CRLF"
-    }
-  ],
-  "default_session": "7c5f5d1e-90a4-4f0e-8c9b-1b8d6a7b1a02"
+  ]
 }
 ```
+
+`transport` says which of `tcp` and `can` is used.
 
 - **Missing fields** get their default. **Unknown fields** are kept and written back.
 - **Invalid values** are reported with their path and replaced by their default. The project loads but can't connect
   until the file is corrected. The first save keeps the original as `.bak`.
 - **Older versions** are migrated step by step, also with a `.bak`. **Newer versions** open read-only. A file that is
   no project at all is never overwritten.
-- termy saves by itself after every change (quick add, connection, line ending). Without an argument it uses
-  `default.termy` in termy home.
+- termy saves by itself after every change. Without an argument it opens the last project, or `default.termy` in termy
+  home.
+- Version 1 had sessions. Its active session becomes part of the project; the others are only left in the `.bak`.
+- **Save As** makes a project of its own, with a new id and therefore its own, empty history.
+- Commands are exported and imported as `termy-commands` JSON; a whole project can be imported, too.
 - Saving is atomic (temporary file plus `os.replace`).
 - `PCAN_USBBUS1` can mean another adapter after plugging in again. The adapter is found by `device_id` if that is unique
-  among the connected ones, otherwise by `channel`.
+  among the connected ones, otherwise by `channel` (ADR-019).
 
-Settings use `QSettings` with an INI file in termy home: `TERMY_HOME`, default `%LOCALAPPDATA%\termy` (ADR-009).
+Switching the project asks before it ends a connection, and clears the terminal.
+
+Settings (font, colours, cursor, history rows, recent projects, window) use `QSettings` with an INI file in termy home:
+`TERMY_HOME`, default `%LOCALAPPDATA%\termy` (ADR-009).
 
 ## 9. Recording (`.termyrec`)
 
@@ -271,7 +278,7 @@ JSON Lines: one header, then one event per line, written from the start and flus
 termy, at most the last second is missing.
 
 ```
-{"schema":"termy-rec","version":1,"started":"2026-12-02T09:14:03Z","session":{...},"terminal":{"cols":80,"rows":23}}
+{"schema":"termy-rec","version":1,"started":"2026-12-02T09:14:03Z","project":{...},"terminal":{"cols":80,"rows":23}}
 {"t":1532000,"e":"rx","d":"\u001b[2J\u001b[1;1HMotor","can":[["0x601",183.0021,"1b5b324a1b5b313b"],...]}
 {"t":2210455,"e":"tx","d":"motor start\r\n"}
 {"t":2950000,"e":"snap","why":"idle","screen":{...}}
@@ -294,7 +301,8 @@ termy, at most the last second is missing.
 | A command reaches the device much later than sent, because the adapter keeps retrying, also during bus-off | Nothing waits on the bus (§4) |
 | Reset does not free every adapter from bus-off | Adapter ID 255 does not reset its controller when reopened; re-plugging |
 | python-can hides PCAN details (error codes, status frames, bitrate fallback) | Handled in §4; replacing it with PEAK's binding stays possible |
-| Unplugging and the real device are untested | python-can's `virtual` bus in tests; hardware checklist in phase 4 |
+| The real device is untested | Hardware checklist in phase 4 |
+| Two adapters with the same device ID can't be told apart | Give them different IDs with PEAK's tools; ADR-019 |
 | Fast TCP data overloads the parser | Time budget and back-pressure |
 | Another PCAN-Basic program owns the channel | Shown as occupied in the channel list; clear error on connect |
 | Long recordings are slow to fast-forward | Snapshots display without replay; optimise only if it hurts in practice |

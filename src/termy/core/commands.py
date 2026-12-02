@@ -17,6 +17,7 @@ class Command:
     alias: str = ""
     description: str = ""
     category: str = ""
+    shortcut: str = ""  # e.g. "Ctrl+1"; loads the command into the input
     extra: dict[str, Any] = field(default_factory=dict)  # unknown fields of the project file
 
     def __post_init__(self) -> None:
@@ -43,7 +44,7 @@ class Command:
 
 
 class Catalog:
-    """Commands of a project. A session adds its own and overrides those with the same command or alias."""
+    """Commands of a project. A command and an alias can exist only once."""
 
     def __init__(self, commands: Iterable[Command] = ()) -> None:
         self._commands: list[Command] = []
@@ -68,12 +69,6 @@ class Catalog:
 
     def by_alias(self, alias: str) -> Command | None:
         return next((c for c in self._commands if c.alias == alias), None) if alias else None
-
-    def overridden_by(self, other: Catalog) -> Catalog:
-        kept = [
-            c for c in self if not other.by_command(c.command) and not (c.alias and other.by_alias(c.alias))
-        ]
-        return Catalog([*kept, *other])
 
 
 def resolve(line: str, catalog: Catalog) -> str:

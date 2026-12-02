@@ -135,6 +135,11 @@ class Screen:
         self.wrap_pending = False
         self._touch(0, self.rows)
 
+    def set_scrollback(self, size: int) -> None:
+        """Keeps the newest lines."""
+        if size != self.scrollback.maxlen:
+            self.scrollback = deque(self.scrollback, maxlen=size)
+
     def _to_scrollback(self, lines: list[Line]) -> None:
         self.scrollback.extend(lines)
         self.scrolled += len(lines)

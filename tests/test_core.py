@@ -14,7 +14,7 @@ from termy.core.commands import Catalog, Command, resolve
 from termy.core.completion import suggest
 from termy.core.files import home
 from termy.core.history import History
-from termy.core.project import Project, ProjectError, ProjectFile, Session, TcpConfig, load, to_data
+from termy.core.project import Project, ProjectError, ProjectFile, TcpConfig, load, to_data
 
 CATALOG = Catalog(
     [
@@ -86,13 +86,6 @@ def test_duplicates_are_refused() -> None:
         with pytest.raises(ValueError):
             catalog.add(command)
     assert len(catalog) == 1
-
-
-def test_session_commands_override() -> None:
-    project = Catalog([Command("a", "x"), Command("b", "y"), Command("c")])
-    session = Catalog([Command("other", "x"), Command("c", "z")])
-    merged = project.overridden_by(session)
-    assert [(c.command, c.alias) for c in merged] == [("b", "y"), ("other", "x"), ("c", "z")]
 
 
 # ---------------------------------------------------------------------- completion
@@ -189,45 +182,40 @@ def test_broken_history_file(tmp_path: Path, content: str) -> None:
 
 # ---------------------------------------------------------------------- project
 
+CAN: dict[str, Any] = {
+    "channel": "PCAN_USBBUS1",
+    "device_id": 1,
+    "bitrate": 250000,
+    "tx_id": "0x18DA10F1",
+    "tx_extended": True,
+    "rx_id": "0x7FF",
+    "rx_extended": False,
+    "framing": "raw",
+}
+TCP: dict[str, Any] = {
+    "host": "ecu",
+    "port": 23,
+    "timeout_ms": 5000,
+    "auto_reconnect": True,
+    "rx_buffer": 65536,
+    "x": 1,
+}
 FULL: dict[str, Any] = {
     "schema": "termy-project",
-    "version": 1,
+    "version": 2,
     "id": "p1",
     "name": "Motor ECU",
     "description": "Bench",
     "terminal": {"cols": 100, "rows": 30, "scrollback": 10, "encoding": "latin-1", "font": "Consolas"},
+    "transport": "can",
+    "tcp": TCP,
+    "can": CAN,
+    "line_ending": "CR",
+    "local_echo": True,
     "commands": [
         {"command": "motor start", "alias": "start", "category": "Motor", "shortcut": "F9"},
         {"command": "digital_in set <name> <value>"},
     ],
-    "sessions": [
-        {
-            "id": "s1",
-            "name": "Bench",
-            "transport": "can",
-            "tcp": {
-                "host": "ecu",
-                "port": 23,
-                "timeout_ms": 5000,
-                "auto_reconnect": True,
-                "rx_buffer": 65536,
-                "x": 1,
-            },
-            "line_ending": "CR",
-            "commands": [{"command": "only here"}],
-            "can": {
-                "channel": "PCAN_USBBUS1",
-                "device_id": 1,
-                "bitrate": 250000,
-                "tx_id": "0x18DA10F1",
-                "tx_extended": True,
-                "rx_id": "0x7FF",
-                "rx_extended": False,
-                "framing": "raw",
-            },
-        }
-    ],
-    "default_session": "s1",
     "future": {"a": [1]},
 }
 
@@ -240,58 +228,49 @@ def write(path: Path, data: object) -> Path:
 def test_everything_survives_loading_and_saving(tmp_path: Path) -> None:
     file = load(write(tmp_path / "a.termy", FULL))
     assert file.problems == []
-    assert file.project.active_session.tcp.host == "ecu"
-    assert file.project.active_session.can.tx_id == 0x18DA10F1
-    assert [c.command for c in file.project.catalog] == [
-        "motor start",
-        "digital_in set <name> <value>",
-        "only here",
-    ]
+    assert file.project.tcp.host == "ecu"
+    assert file.project.can.tx_id == 0x18DA10F1
+    assert [c.command for c in file.project.commands] == ["motor start", "digital_in set <name> <value>"]
     file.save()
     assert json.loads(file.path.read_text(encoding="utf-8")) == FULL
     assert not (tmp_path / "a.termy.bak").exists()
 
 
 def test_missing_fields_get_defaults(tmp_path: Path) -> None:
-    file = load(write(tmp_path / "bench.termy", {"schema": "termy-project", "version": 1}))
+    file = load(write(tmp_path / "bench.termy", {"schema": "termy-project", "version": 2}))
     p = file.project
     assert file.problems == []
     assert (p.name, p.terminal.cols, p.terminal.rows) == ("bench", 80, 23)
-    assert p.active_session.line_ending == "CRLF"
+    assert (p.transport, p.line_ending, p.local_echo) == ("tcp", "CRLF", False)
 
 
 def test_invalid_values_are_named_and_the_original_is_backed_up(tmp_path: Path) -> None:
     bad = {
         "schema": "termy-project",
-        "version": 1,
+        "version": 2,
         "terminal": {"cols": "80", "rows": 0, "scrollback": True, "encoding": "klingon"},
         "commands": [{"alias": "x"}, 5, {"command": "a"}, {"command": "a"}],
-        "sessions": [{"id": "s", "line_ending": "LFCR", "tcp": {"port": 70000, "host": ""}}, {"id": "s"}],
-        "default_session": "nope",
+        "line_ending": "LFCR",
+        "tcp": {"port": 70000, "host": ""},
     }
     path = write(tmp_path / "a.termy", bad)
     file = load(path)
-    assert [p.split(":")[0] for p in file.problems] == [
+    assert sorted(p.split(":")[0] for p in file.problems) == [
+        "commands[0].command",
+        "commands[1]",
+        "commands[3].command",
+        "line_ending",
+        "tcp.host",
+        "tcp.port",
         "terminal.cols",
+        "terminal.encoding",
         "terminal.rows",
         "terminal.scrollback",
-        "terminal.encoding",
-        "commands[1]",
-        "commands[0].command",
-        "commands[3].command",
-        "sessions[0].line_ending",
-        "sessions[0].tcp.host",
-        "sessions[0].tcp.port",
-        "sessions",
-        "default_session",
     ]
     assert file.project.terminal == project_module.TerminalConfig()
     file.save()
     assert json.loads((tmp_path / "a.termy.bak").read_text()) == bad
-    assert load(path).problems == [
-        "sessions: two sessions have the same id",
-        "default_session: there is no such session",
-    ]
+    assert load(path).problems == []
 
 
 @pytest.mark.parametrize(
@@ -309,7 +288,7 @@ def test_missing_file(tmp_path: Path) -> None:
 
 
 def test_newer_version_is_read_only(tmp_path: Path) -> None:
-    path = write(tmp_path / "a.termy", {**FULL, "version": 2})
+    path = write(tmp_path / "a.termy", {**FULL, "version": 3})
     file = load(path)
     assert file.read_only
     before = path.read_bytes()
@@ -318,22 +297,90 @@ def test_newer_version_is_read_only(tmp_path: Path) -> None:
     assert path.read_bytes() == before
 
 
-def test_migration_with_backup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(project_module, "VERSION", 3)
-    monkeypatch.setitem(project_module.MIGRATIONS, 1, lambda d: {**d, "name": d["name"] + "!"})
-    monkeypatch.setitem(project_module.MIGRATIONS, 2, lambda d: {**d, "name": d["name"] + "?"})
-    path = write(tmp_path / "a.termy", FULL)
+# Version 1 had sessions.
+OLD: dict[str, Any] = {
+    "schema": "termy-project",
+    "version": 1,
+    "id": "p1",
+    "name": "Motor ECU",
+    "description": "Bench",
+    "terminal": {"cols": 100, "rows": 30, "scrollback": 10, "encoding": "latin-1", "font": "Consolas"},
+    "commands": [
+        {"command": "motor start", "alias": "start", "category": "Motor", "shortcut": "F9"},
+        {"command": "version"},
+        {"command": "motor halt", "alias": "stop"},
+    ],
+    "sessions": [
+        {"id": "s0", "name": "Other", "commands": [{"command": "lost"}], "line_ending": "LF"},
+        {
+            "id": "s1",
+            "name": "Bench",
+            "transport": "can",
+            "tcp": TCP,
+            "can": CAN,
+            "line_ending": "CR",
+            "local_echo": True,
+            "terminal": {"rows": 40, "theme": "x"},
+            "commands": [{"command": "motor stop", "alias": "stop"}, {"command": "version", "alias": "v"}],
+        },
+    ],
+    "default_session": "s1",
+    "future": {"a": [1]},
+}
+
+
+def test_the_active_session_of_version_1_becomes_part_of_the_project(tmp_path: Path) -> None:
+    path = write(tmp_path / "a.termy", OLD)
     file = load(path)
-    assert file.project.name == "Motor ECU!?"
+    assert file.problems == []
+    project = file.project
+    assert (project.name, project.transport, project.line_ending, project.local_echo) == (
+        "Motor ECU",
+        "can",
+        "CR",
+        True,
+    )
+    assert (project.tcp.host, project.can.bitrate) == ("ecu", 250000)
+    assert (project.terminal.cols, project.terminal.rows) == (100, 40)
+    assert [(c.command, c.alias) for c in project.commands] == [
+        ("motor start", "start"),
+        ("motor stop", "stop"),
+        ("version", "v"),
+    ]
+    assert project.id == "s1", "the history is stored under this id"
     file.save()
-    assert json.loads((tmp_path / "a.termy.bak").read_text(encoding="utf-8")) == FULL
-    assert json.loads(path.read_text(encoding="utf-8"))["version"] == 3
+    assert json.loads((tmp_path / "a.termy.bak").read_text(encoding="utf-8")) == OLD, (
+        "other sessions are there"
+    )
+    new = json.loads(path.read_text(encoding="utf-8"))
+    assert new["version"] == 2
+    assert "sessions" not in new and "default_session" not in new
+    assert new["future"] == {"a": [1]}
+    assert load(path).problems == []
+
+
+@pytest.mark.parametrize(
+    "sessions",
+    [[], None, "x", [5], [{}], [{"commands": 5, "terminal": 5}], [{"commands": [{"alias": []}, 5]}]],
+)
+def test_migration_of_odd_files_never_fails(tmp_path: Path, sessions: object) -> None:
+    data = {**OLD, "sessions": sessions, "default_session": ["x"]}
+    file = load(write(tmp_path / "a.termy", data))
+    assert file.project.name == "Motor ECU"
+    assert file.project.commands.by_command("motor start")
+
+
+def test_migrations_run_one_after_the_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(project_module, "VERSION", 3)
+    monkeypatch.setitem(project_module.MIGRATIONS, 2, lambda d: {**d, "name": d["name"] + "!"})
+    file = load(write(tmp_path / "a.termy", OLD))
+    assert (file.project.name, file.project.line_ending) == ("Motor ECU!", "CR")
 
 
 def test_new_project_can_be_saved_and_loaded(tmp_path: Path) -> None:
     project = Project("New")
     project.commands.add(Command("version"))
-    project.sessions = [Session("One", tcp=TcpConfig("ecu", 7))]
+    project.tcp = TcpConfig("ecu", 7)
     file = ProjectFile(tmp_path / "sub" / "new.termy", project)
     file.save()
     assert to_data(load(file.path).project) == to_data(project)
@@ -355,7 +402,7 @@ def test_home(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_invalid_can_settings_are_named(tmp_path: Path) -> None:
     can = {"tx_id": "0x800", "rx_id": "xyz", "bitrate": 0, "device_id": -5, "rx_extended": 1}
-    data = {"schema": "termy-project", "version": 1, "sessions": [{"id": "s", "can": can}]}
+    data = {"schema": "termy-project", "version": 2, "can": can}
     file = load(write(tmp_path / "a.termy", data))
     assert sorted(p.split(":")[0].rsplit(".", 1)[1] for p in file.problems) == [
         "bitrate",
@@ -364,10 +411,23 @@ def test_invalid_can_settings_are_named(tmp_path: Path) -> None:
         "rx_id",
         "tx_id",
     ]
-    assert file.project.active_session.can == project_module.CanConfig()
+    assert file.project.can == project_module.CanConfig()
 
 
 @pytest.mark.parametrize(("tx_id", "extended"), [(0x800, False), (0x20000000, True), (-1, False)])
 def test_invalid_identifiers(tx_id: int, extended: bool) -> None:
     with pytest.raises(ValueError, match="TX identifier"):
         project_module.CanConfig(tx_id=tx_id, tx_extended=extended)
+
+
+def test_commands_can_be_exported_and_imported(tmp_path: Path) -> None:
+    path = tmp_path / "c.json"
+    catalog = Catalog([Command("motor start", "start", "Ä", "Motor", "Ctrl+1", {"x": 1}), Command("version")])
+    project_module.export_commands(catalog, path)
+    commands, problems = project_module.import_commands(path)
+    assert (commands, problems) == (list(catalog), [])
+    from_project, _ = project_module.import_commands(write(tmp_path / "a.termy", FULL))
+    assert [c.command for c in from_project] == ["motor start", "digital_in set <name> <value>"]
+    for content in ("{", "[]", '{"schema": "other"}'):
+        with pytest.raises(ProjectError):
+            project_module.import_commands(write(tmp_path / "bad", content))

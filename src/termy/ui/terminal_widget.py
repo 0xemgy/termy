@@ -67,6 +67,8 @@ class TerminalWidget(QAbstractScrollArea):
         self._following = True  # show the newest lines
         self._top = 0  # absolute number of the first shown line
         self._painted_scrolled = screen.scrolled
+        self._fg, self._bg = _FOREGROUND, _BACKGROUND
+        self._cursor_style = "block"
         self._clicks = 0
         self._click_position = QPoint()
         self._click_time = QTimer(self, singleShot=True, interval=QApplication.doubleClickInterval())
@@ -98,6 +100,15 @@ class TerminalWidget(QAbstractScrollArea):
                 f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, spacing)
                 self._fonts[bold, italic] = f
         self._update_scrollbars()
+        self.viewport().update()
+
+    def set_colors(self, foreground: str, background: str) -> None:
+        self._fg, self._bg = QColor(foreground), QColor(background)
+        self.viewport().update()
+
+    def set_cursor_style(self, style: str) -> None:
+        """block, underline, bar or hidden"""
+        self._cursor_style = style
         self.viewport().update()
 
     def schedule_update(self) -> None:
@@ -199,10 +210,12 @@ class TerminalWidget(QAbstractScrollArea):
     def _paint_line(self, painter: QPainter, number: int, line: Line) -> None:
         s = self.model
         y = (number - self._top) * self._cell_height
-        default_bg = _FOREGROUND if s.reverse_screen else _BACKGROUND
+        default_bg = self._fg if s.reverse_screen else self._bg
         painter.fillRect(self._x(0), y, s.cols * self._cell_width, self._cell_height, default_bg)
         selected = self.selection.columns(number) or (0, 0)
-        cursor = s.x if s.cursor_visible and number == s.scrolled + s.y else -1
+        here = s.cursor_visible and number == s.scrolled + s.y and self._cursor_style != "hidden"
+        cursor = s.x if here else -1
+        block = self._cursor_style == "block"
         count = min(len(line.chars), s.cols)
         start = 0
         while start < count:
@@ -220,9 +233,17 @@ class TerminalWidget(QAbstractScrollArea):
             fg, bg = self._colors(attrs)
             if marked:
                 fg, bg = _SELECTION_FG, _SELECTION_BG
-            if start == cursor:
+            if start == cursor and block:
                 fg, bg = bg, fg
             self._paint_run(painter, y, start, "".join(line.chars[start:end]), attrs, fg, bg)
+            if start == cursor and not block:
+                x, line_width = self._x(start), 2
+                if self._cursor_style == "bar":
+                    painter.fillRect(x, y, line_width, self._cell_height, self._fg)
+                else:
+                    painter.fillRect(
+                        x, y + self._cell_height - line_width, self._cell_width, line_width, self._fg
+                    )
             start = end
 
     def _paint_run(
@@ -243,8 +264,8 @@ class TerminalWidget(QAbstractScrollArea):
             painter.fillRect(x, y + self._ascent + 1, width, 1, fg)
 
     def _colors(self, attrs: Attrs) -> tuple[QColor, QColor]:
-        fg = _color(attrs.fg, _FOREGROUND)
-        bg = _color(attrs.bg, _BACKGROUND)
+        fg = _color(attrs.fg, self._fg)
+        bg = _color(attrs.bg, self._bg)
         return (bg, fg) if attrs.reverse != self.model.reverse_screen else (fg, bg)
 
     # ------------------------------------------------------------------ mouse

@@ -57,8 +57,8 @@ Both adapters on one bus with 120 Ω, 500 kbit/s unless stated, python-can 4.6.1
 | **Not always:** `PCAN_USBBUS2` (device ID 255) stayed at BUSOFF after it was closed at the moment of bus-off | Reopening, waiting, `CAN_Reset`, auto-reset, another bitrate and 3,600 good frames did not help. It received, but PCAN-Basic refused to send |
 | Shutting down the PC and plugging the adapters in again freed it: status OK, frames in both directions | Not known which of the two did it |
 | Staying open until the reset does not prevent it: ID 255 stayed stuck in that variant, too, after 27 of 30 waiting frames had been sent before the reset | 500 kbit/s against 1 Mbit/s, one trial |
-| ID 1 recovered by reopening every time it stayed open until then. Closing it at the moment of bus-off is not tested | |
-| **Likely cause: reopening resets the controller of ID 1, but not that of ID 255.** After an unacknowledged frame, the TX error counter of ID 255 survives reopening (134, status BUSHEAVY), that of ID 1 does not (0, OK) | Both adapters tested the same way. That this also explains bus-off is a conclusion, not a test |
+| ID 1 recovers by reopening, also when it was closed at the moment of bus-off | One trial with termy's own code: bus-off after 0.5 s, sending refused, none of 30 waiting frames arrived, OK after the reset, the next frame arrived |
+| **Likely cause: reopening resets the controller of ID 1, but not that of ID 255.** After an unacknowledged frame, the TX error counter of ID 255 survives reopening (134, status BUSHEAVY), that of ID 1 does not (0, OK) | Both adapters tested the same way. It is the likely reason why only ID 255 gets stuck. ID 255 got stuck again in the same trial, where it disturbed the bus |
 | `PCAN_HARD_RESET_STATUS` (46, [PEAK](https://www.peak-system.com/documentation/API/PCAN-Basic.Net/html/062ab300-4119-112f-9588-84eb9703774c.htm)), which makes `CAN_Reset` reset the hardware | Rejected with ILLPARAMTYPE by both adapters (API 4.7.1, driver 4.4.0) |
 
 ## Unacknowledged frames
@@ -73,6 +73,17 @@ Both adapters on one bus with 120 Ω, 500 kbit/s unless stated, python-can 4.6.1
 Both adapters, demo device on one, termy on the other, 500 kbit/s: 20,000 bytes and commands in both directions without
 loss, with standard and extended identifiers. `flood 100` (100 kB) took 3.1 s at 98 % bus load, without overruns.
 
+## Unplugging
+
+Both adapters unplugged one after the other while ID 1 was connected with termy's own code and nothing was sent.
+
+| Observation | Evidence |
+|---|---|
+| The status becomes 0x1400 | On both adapters |
+| termy closes the connection with a message; sending is refused | About 0.2 s after the adapter left the list |
+| **The remaining adapter is renumbered at once.** ID 1 was listed as `PCAN_USBBUS1` while it was still open as `PCAN_USBBUS2` | Its connection stayed open until it was unplugged itself |
+| The device ID can be read without opening the channel, and while it is open | On both adapters |
+| Plugging in again frees ID 255 from bus-off | Status 0x18 before, 0x0 after; the PC was not shut down |
+
 ## Not tested
-- Unplugging an adapter while termy is connected.
 - Anything with the real device.

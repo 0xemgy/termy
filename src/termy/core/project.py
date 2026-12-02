@@ -15,11 +15,10 @@ from termy.core.commands import Catalog, Command
 from termy.core.files import write_atomically
 
 SCHEMA = "termy-project"
-VERSION = 1
+COMMANDS_SCHEMA = "termy-commands"
+VERSION = 2
+COMMANDS_VERSION = 1
 LINE_ENDINGS = {"None": "", "CR": "\r", "LF": "\n", "CRLF": "\r\n"}
-
-# Version -> function that turns the data of this version into the next one.
-MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {}
 
 T = TypeVar("T")
 
@@ -77,36 +76,18 @@ class CanConfig:
 
 
 @dataclass
-class Session:
+class Project:
     name: str
-    id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    id: str = field(default_factory=lambda: str(uuid.uuid4()))  # names the history
+    description: str = ""
+    terminal: TerminalConfig = field(default_factory=TerminalConfig)
     transport: str = "tcp"
     tcp: TcpConfig = field(default_factory=lambda: TcpConfig("127.0.0.1", 2323))
     can: CanConfig = field(default_factory=CanConfig)
     line_ending: str = "CRLF"
+    local_echo: bool = False
     commands: Catalog = field(default_factory=Catalog)
     extra: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass
-class Project:
-    name: str
-    id: str = field(default_factory=lambda: str(uuid.uuid4()))
-    description: str = ""
-    terminal: TerminalConfig = field(default_factory=TerminalConfig)
-    commands: Catalog = field(default_factory=Catalog)
-    sessions: list[Session] = field(default_factory=lambda: [Session("Default")])
-    default_session: str = ""
-    extra: dict[str, Any] = field(default_factory=dict)
-
-    @property
-    def active_session(self) -> Session:
-        return next((s for s in self.sessions if s.id == self.default_session), self.sessions[0])
-
-    @property
-    def catalog(self) -> Catalog:
-        """Commands of the project and of the active session."""
-        return self.commands.overridden_by(self.active_session.commands)
 
 
 @dataclass
@@ -158,7 +139,70 @@ def load(path: Path) -> ProjectFile:
     )
 
 
+def export_commands(catalog: Catalog, path: Path) -> None:
+    data = {
+        "schema": COMMANDS_SCHEMA,
+        "version": COMMANDS_VERSION,
+        "commands": [_command_data(c) for c in catalog],
+    }
+    try:
+        write_atomically(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    except OSError as e:
+        raise ProjectError(f"{path} could not be saved: {e}") from e
+
+
+def import_commands(path: Path) -> tuple[list[Command], list[str]]:
+    """Commands of an export or of a whole project, and what was wrong with the others."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ProjectError(f"{path} could not be read: {e}") from e
+    if not isinstance(data, dict) or data.get("schema") not in (COMMANDS_SCHEMA, SCHEMA):
+        raise ProjectError(f"{path} contains no termy commands")
+    problems: list[str] = []
+    return list(_catalog(_Reader(data, "", problems))), problems
+
+
+# ---------------------------------------------------------------------- migration
+
+
+def _without_sessions(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 1 had several sessions per project. The active one becomes part of the project.
+
+    The others are only left in the backup. Nothing is validated here; that follows.
+    """
+    data = dict(data)
+    sessions = data.pop("sessions", [])
+    active = data.pop("default_session", "")
+    sessions = [s for s in sessions if isinstance(s, dict)] if isinstance(sessions, list) else []
+    if not sessions:
+        return data
+    session = dict(next((s for s in sessions if s.get("id") == active), sessions[0]))
+    session.pop("name", None)
+    own, common = session.pop("commands", []), data.get("commands", [])
+    if isinstance(own, list) and isinstance(common, list):
+        used = set().union(*map(_names, own))
+        data["commands"] = [c for c in common if not _names(c) & used] + own
+    overrides = session.pop("terminal", {})
+    if isinstance(overrides, dict) and isinstance(data.get("terminal", {}), dict):
+        data["terminal"] = data.get("terminal", {}) | overrides
+    # The id of the session is taken over, too: the history is stored under it.
+    return data | session
+
+
+def _names(command: Any) -> set[str]:
+    values = [command.get("command"), command.get("alias")] if isinstance(command, dict) else []
+    return {v for v in values if isinstance(v, str) and v}
+
+
+# Version -> function that turns the data of this version into the next one.
+MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {1: _without_sessions}
+
+
 # ---------------------------------------------------------------------- reading
+
+
+_COMMAND_FIELDS = ("command", "alias", "description", "category", "shortcut")
 
 
 class _Reader:
@@ -204,28 +248,27 @@ def _project(r: _Reader, default_name: str) -> Project:
         id=r.get("id", str(uuid.uuid4()), _filled),
         description=r.get("description", ""),
         terminal=_terminal(r.object("terminal")),
+        transport=r.get("transport", "tcp", _filled),
+        tcp=_tcp(r.object("tcp")),
+        can=_can(r.object("can")),
+        line_ending=r.get("line_ending", "CRLF", lambda v: v in LINE_ENDINGS),
+        local_echo=r.get("local_echo", False),
         commands=_catalog(r),
-        default_session=r.get("default_session", ""),
     )
-    sessions = [_session(s) for s in r.objects("sessions")]
-    ids = [s.id for s in sessions]
-    if len(set(ids)) != len(ids):
-        r.problem("sessions", "two sessions have the same id")
-    if project.default_session and project.default_session not in ids:
-        r.problem("default_session", "there is no such session")
-    project.sessions = sessions or project.sessions
     project.extra = r.rest
     return project
 
 
 def _terminal(r: _Reader) -> TerminalConfig:
-    return TerminalConfig(
-        cols=r.get("cols", 80, lambda v: 1 <= v <= 1000),
-        rows=r.get("rows", 23, lambda v: 1 <= v <= 1000),
-        scrollback=r.get("scrollback", 2000, lambda v: 0 <= v <= 1_000_000),
-        encoding=r.get("encoding", "utf-8", _is_encoding),
-        extra=r.rest,
-    )
+    valid: dict[str, Callable[[Any], bool]] = {
+        "cols": lambda v: 1 <= v <= 1000,
+        "rows": lambda v: 1 <= v <= 1000,
+        "scrollback": lambda v: 0 <= v <= 1_000_000,
+        "encoding": _is_encoding,
+    }
+    default = TerminalConfig()
+    values = {key: r.get(key, getattr(default, key), check) for key, check in valid.items()}
+    return TerminalConfig(**values, extra=r.rest)
 
 
 def _catalog(r: _Reader) -> Catalog:
@@ -236,27 +279,11 @@ def _catalog(r: _Reader) -> Catalog:
 
 
 def _add_command(catalog: Catalog, r: _Reader) -> None:
-    fields = [r.get(key, "") for key in ("command", "alias", "description", "category")]
+    fields = [r.get(key, "") for key in _COMMAND_FIELDS]
     try:
         catalog.add(Command(*fields, extra=r.rest))
     except ValueError as e:
         r.problem("command", str(e))
-
-
-def _session(r: _Reader) -> Session:
-    session = Session(
-        name=r.get("name", "Session"),
-        id=r.get("id", str(uuid.uuid4()), _filled),
-        transport=r.get("transport", "tcp", _filled),
-        line_ending=r.get("line_ending", "CRLF", lambda v: v in LINE_ENDINGS),
-        commands=_catalog(r),
-    )
-    if "tcp" in r.rest:
-        session.tcp = _tcp(r.object("tcp"))
-    if "can" in r.rest:
-        session.can = _can(r.object("can"))
-    session.extra = r.rest
-    return session
 
 
 def _tcp(r: _Reader) -> TcpConfig:
@@ -316,23 +343,13 @@ def to_data(p: Project) -> dict[str, Any]:
         "name": p.name,
         **({"description": p.description} if p.description else {}),
         "terminal": _without_extra(p.terminal),
+        "transport": p.transport,
+        "tcp": _without_extra(p.tcp),
+        **({"can": _can_data(p.can)} if p.can != CanConfig() else {}),
+        "line_ending": p.line_ending,
+        **({"local_echo": True} if p.local_echo else {}),
         "commands": [_command_data(c) for c in p.commands],
-        "sessions": [_session_data(s) for s in p.sessions],
-        **({"default_session": p.default_session} if p.default_session else {}),
         **p.extra,
-    }
-
-
-def _session_data(s: Session) -> dict[str, Any]:
-    return {
-        "id": s.id,
-        "name": s.name,
-        "transport": s.transport,
-        "tcp": _without_extra(s.tcp),
-        **({"can": _can_data(s.can)} if s.can != CanConfig() else {}),
-        "line_ending": s.line_ending,
-        **({"commands": [_command_data(c) for c in s.commands]} if len(s.commands) else {}),
-        **s.extra,
     }
 
 
@@ -344,7 +361,7 @@ def _can_data(c: CanConfig) -> dict[str, Any]:
 
 
 def _command_data(c: Command) -> dict[str, Any]:
-    fields = {"command": c.command, "alias": c.alias, "description": c.description, "category": c.category}
+    fields = {k: getattr(c, k) for k in _COMMAND_FIELDS}
     return {k: v for k, v in fields.items() if v} | c.extra
 
 

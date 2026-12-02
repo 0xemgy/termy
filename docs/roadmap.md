@@ -35,7 +35,7 @@ four cases.
 ## Phase 3 — Command line ☑
 - ☑ History strip, navigation with unfinished input, Ctrl+R, persistence.
 - ☑ Catalog, aliases, placeholders, completion popup, quick add.
-- ☑ Project file: load, save, validation, migration (one session is enough here).
+- ☑ Project file: load, save, validation, migration (one connection is enough here).
 - ☑ Shortcut hint bar and F1 overview.
 
 **Exit:** the spec's example works with the keyboard alone; the project survives a restart. **Met**, except that `sta`
@@ -49,20 +49,21 @@ gives `start` and `status`: `stop` (`motor stop`) doesn't contain `sta`. `st` gi
 - ☑ Waiting commands are discarded, when not acknowledged and at bus-off (ADR-017).
 - ☑ Demo device over CAN.
 - ☑ Measurements with two adapters ([pcan.md](pcan.md)).
-- ☐ Hardware checklist, run with the user: unplugging while connected, reset after bus-off with adapter ID 1, the real
-  device.
+- ☑ Reset after bus-off with adapter ID 1.
+- ☑ Unplugging while connected.
+- ☐ The real device (not at hand yet).
 - ☑ Tests with two adapters, skipped when they are not connected.
 
 **Exit:** the checklist has passed with a real adapter and a real device.
 
-## Phase 5 — Projects and sessions ☐
-- ☐ New, open, save as, recent projects; create, rename, duplicate, delete and switch sessions.
-- ☐ Session dialog, command manager with import/export, command browser, settings dialog (also the number of
-  history rows, now 4).
-- ☐ Session overrides of the terminal settings, local echo, shortcuts for commands.
-- ☐ Safe switching while connected.
+## Phase 5 — Projects ◐
+- ☑ New, open, save, save as, recent projects. No sessions (ADR-018).
+- ☑ Project and settings dialogs; command manager with import and export; command browser.
+- ☑ Local echo, shortcuts for commands.
+- ☑ A question before a connection is ended by switching.
+- ☑ The adapter is checked by its device ID (ADR-019).
 
-**Exit:** a project with a TCP and a CAN session can be used on a second PC.
+**Exit:** a project for TCP and one for CAN can be used on a second PC (pending, by the user).
 
 ## Phase 6 — Recording and playback ☐
 - ☐ Recorder, refresh detection, snapshots.
@@ -76,14 +77,13 @@ gives `start` and `status`: `stop` (`motor stop`) doesn't contain `sta`. `st` gi
 - ☐ Packaging, if wanted.
 
 ## Later, on demand
-- ISO-TP framing, CAN FD, serial port, alternate screen, typing directly into the terminal, hex input, typed parameter
-  completion, heuristic refresh detection.
+- Configurable ANSI colours, ISO-TP framing, CAN FD, serial port, alternate screen, typing directly into the terminal,
+  hex input, typed parameter completion, heuristic refresh detection.
 
 ---
 
 ## Open questions
-1. **Does the reset after bus-off work with adapter ID 1, when the channel was closed at once?** A short test with the
-   user's consent. ID 255 needs re-plugging in any case.
+None.
 
 ## Resolved (user, 2026-12-02)
 - **CAN framing:** plain payload bytes, up to 8 per frame, without padding; configurable RX/TX IDs, also extended
@@ -94,5 +94,7 @@ gives `start` and `status`: `stop` (`motor stop`) doesn't contain `sta`. `st` gi
 - **pyte:** dropped (ADR-015).
 - **CAN FD:** not necessary yet.
 - **History:** everything may be stored, also passwords. No exceptions are built.
+- **Sessions:** none, projects only (ADR-018).
+- **Bus-off:** close at once, reset by the user (ADR-017).
 - **Suite:** termy follows toolsy. Packaging is open; a packaged build has to respect the LGPL of python-can and
   PySide6.

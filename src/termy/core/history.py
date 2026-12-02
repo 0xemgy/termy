@@ -1,4 +1,4 @@
-"""Command history of a session."""
+"""Command history of a project."""
 
 from __future__ import annotations
 

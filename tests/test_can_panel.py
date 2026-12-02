@@ -26,8 +26,8 @@ class Window:
         qtbot.addWidget(self.window)
         self.window.show()
 
-    def _open(self, channel: str, bitrate: int) -> FakeDevice:
-        self.opened = (channel, bitrate)
+    def _open(self, channel: str, bitrate: int, device_id: int | None) -> FakeDevice:
+        self.opened = (channel, bitrate, device_id)
         self.devices.append(FakeDevice())
         return self.devices[-1]
 
@@ -58,7 +58,7 @@ def test_bus_off_is_shown_and_reset_by_the_user(qtbot: QtBot, monkeypatch: pytes
     w = Window(qtbot, monkeypatch, [ADAPTER])
     assert not w.panel.reset_button.isEnabled()
     device = w.connect()
-    assert w.opened == ("PCAN_USBBUS1", 500_000)
+    assert w.opened == ("PCAN_USBBUS1", 500_000, 1)
     device.incoming.put(frame(b"12345678"))
     qtbot.waitUntil(lambda: w.panel.values["Received"].text() == "1")
     assert not w.panel.banner.isVisible()
@@ -140,7 +140,7 @@ def test_the_transport_can_not_be_changed_while_connected(
 def test_failure_to_open_is_explained(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
     w = Window(qtbot, monkeypatch, [ADAPTER])
 
-    def fail(channel: str, bitrate: int) -> FakeDevice:
+    def fail(channel: str, bitrate: int, device_id: int | None) -> FakeDevice:
         raise ValueError("no such channel")
 
     monkeypatch.setattr(w.channel, "_open_device", fail)
@@ -204,6 +204,44 @@ def test_the_adapter_is_found_by_its_device_id(qtbot: QtBot, monkeypatch: pytest
     again = MainWindow(PcanChannel(w._open))
     qtbot.addWidget(again)
     assert again.connection.channels.currentData() == "PCAN_USBBUS2"
+
+
+def test_the_list_follows_the_adapter_after_a_connection_ended(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = Window(qtbot, monkeypatch, [USED, ADAPTER])
+    w.bar.channels.setCurrentIndex(1)
+    device = w.connect()
+    renamed = [ChannelInfo("PCAN_USBBUS9", "PCAN-USB", 1, True)]
+    monkeypatch.setattr(connection_bar, "list_channels", lambda: renamed)
+    device.code = 0x1400
+    qtbot.waitUntil(lambda: w.bar.channels.currentData() == "PCAN_USBBUS9")
+
+
+@pytest.mark.parametrize(
+    "left",
+    [[USED], [ChannelInfo("PCAN_USBBUS1", "PCAN-USB", 255, True)], []],
+    ids=["other channel", "same channel, other adapter", "none"],
+)
+def test_no_other_adapter_is_selected_when_one_is_gone(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch, left: list[ChannelInfo]
+) -> None:
+    w = Window(qtbot, monkeypatch, [ADAPTER, USED])
+    device = w.connect()
+    monkeypatch.setattr(connection_bar, "list_channels", lambda: left)
+    device.code = 0x1400
+    qtbot.waitUntil(lambda: w.bar.channels.currentIndex() == -1)
+    assert not w.bar.connect_button.isEnabled()
+    w.bar.refresh()
+    assert w.bar.channels.currentIndex() == -1, "searching again does not choose another one either"
+    monkeypatch.setattr(connection_bar, "list_channels", lambda: [USED, ADAPTER])
+    w.bar.refresh()
+    assert w.bar.channels.currentData() == "PCAN_USBBUS1"
+    assert w.bar.connect_button.isEnabled()
+    again = MainWindow(PcanChannel(w._open))
+    qtbot.addWidget(again)
+    assert again.connection.channels.currentData() == "PCAN_USBBUS1"
+    again.close()
 
 
 def test_with_equal_device_ids_the_channel_counts(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -24,13 +24,23 @@ With two PCAN adapters on one bus, the demo device also works over CAN; press En
 uv run python tools/demo_device.py --can PCAN_USBBUS2
 ```
 
-## Project
-A project file (`.termy`, JSON) holds the command catalog, the connection and the line ending. Start termy with one
-(`uv run termy my.termy`); without, it uses `default.termy` in `TERMY_HOME` (default `%LOCALAPPDATA%\termy`).
-termy saves changes by itself. The format is described in `docs/architecture.md` §8. Aliases and descriptions are
-edited in the file for now; there is no dialog yet.
+## Projects
+A project file (`.termy`, JSON) holds one connection (TCP or CAN), line ending, local echo, terminal settings and the command
+catalog. For a second device, make a second project with **Save Project As**.
+- **File** menu: new, open, save as, recent projects, project settings, application settings (font, colours, cursor, number
+  of history rows). Host, port, channel and identifiers are in the tool bar.
+- termy saves changes by itself. Without an argument it opens the last project.
+- Switching asks before it ends a connection, and clears the terminal.
 
-The command history is stored as plain text in `TERMY_HOME`, including passwords.
+The format is described in `docs/architecture.md` §8. Projects contain no absolute paths and can be copied to another PC.
+Settings and the command history are in `TERMY_HOME` (default `%LOCALAPPDATA%\termy`); the history is plain text and
+includes passwords.
+
+## Commands
+- **Commands > Manage Commands** edits the catalog of the project. The command alone is enough. Import
+  adds commands that are not there yet.
+- **View > Commands** shows the catalog by category and the recently used commands. A double click loads one into the input.
+- A **shortcut** such as `Ctrl+1` or `F9` loads its command into the input. Only Enter sends it.
 
 ## Command line
 - **Alias:** `start` sends `motor start`. It only counts as the whole line, or with exactly as many words behind it
@@ -64,6 +74,8 @@ Choose CAN in the tool bar, then channel and bitrate, and press **Connect**. Onl
 at a time.
 - **TX** is the identifier of the commands, **RX** that of the device's output, both hexadecimal. "ext" makes an identifier
   extended (29 bits).
+- **Adapter:** it is recognised by its device ID, because the channel names change when adapters are unplugged. If it is
+  missing, termy selects none. Give your adapters different device IDs.
 - **Framing:** the payload bytes of the frames are the stream, up to 8 per frame and without padding. Lost frames can't be
   detected, except receive overruns.
 - **No answer:** if no device acknowledges a command within half a second, termy discards what is still waiting and says

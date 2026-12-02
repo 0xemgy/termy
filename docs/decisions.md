@@ -16,7 +16,7 @@ Statuses:
 | 005 | One process, one reader thread for CAN | Accepted |
 | 006 | Strict alias resolution; completion inserts the actual command | Accepted |
 | 007 | The terminal is display-only; device queries are not answered by default | Accepted |
-| 008 | One JSON file per project; machine state stays outside | Accepted |
+| 008 | One JSON file per project; machine state stays outside | Accepted; sessions superseded by 018 |
 | 009 | QSettings as INI in termy home | Accepted |
 | 010 | Recording as JSON Lines, raw events first | Accepted |
 | 011 | Four refresh detectors instead of five | Accepted |
@@ -26,6 +26,8 @@ Statuses:
 | 015 | Own screen as well, no pyte | Accepted |
 | 016 | Bus status, bus load and bus-off reset by the user | Accepted |
 | 017 | Nothing waits on the bus | Accepted |
+| 018 | No sessions | Accepted |
+| 019 | An adapter is identified by its device ID | Accepted |
 
 ## Deviations from the spec
 
@@ -40,6 +42,9 @@ Statuses:
 | §9.3 CAN FD | Prepared, not in v1 | 004 |
 | §11 detect lost messages | Not possible with raw framing; only overruns and bus errors | 004 |
 | §6.2 example: `sta` suggests `stop` | Not suggested; `motor stop` doesn't contain `sta` | – |
+| §6.2 shortcuts for commands | A shortcut loads the command into the input; only Enter sends | – |
+| §13 colour palette | Text and background colour; the 16 ANSI colours are fixed | – |
+| §12 sessions | None; a project is one device or connection | 018 |
 | §14.2 recording of dirty regions | Left out; the raw events already contain it | 010 |
 | §14.3 heuristic detection | Left out until a device needs it | 011 |
 | §17 structure, §20 order | Fewer files; different order | 013, 014 |
@@ -155,7 +160,7 @@ Conflicts inside the spec, and how they are resolved:
 
 **Decision**
 - Keys go to the input line, never directly to the device.
-- Replies to DSR and DA queries are a session option, off by default.
+- Replies to DSR and DA queries are an option of the project, off by default.
 - Local echo writes into the grid and is off by default. The history strip already shows what was sent.
 
 **Why**
@@ -163,7 +168,7 @@ Conflicts inside the spec, and how they are resolved:
   cursor damages a screen that the device draws itself.
 
 ## ADR-008: One JSON file per project; machine state stays outside
-**Status:** Accepted, 2026-12-02.
+**Status:** Accepted, 2026-12-02. The parts about sessions are superseded by ADR-018.
 
 **Decision**
 - One `.termy` JSON file with catalog and sessions. Projects and sessions have UUIDs.
@@ -300,4 +305,34 @@ Conflicts inside the spec, and how they are resolved:
 **Consequences**
 - The message says "probably": a disturbed bus can look the same.
 - Adapter ID 255 does not leave bus-off by a reset and has to be re-plugged.
-- Closing at bus-off is not yet tested on hardware with adapter ID 1.
+- With adapter ID 1, closing at bus-off and the reset work (one trial, [pcan.md](pcan.md)).
+
+## ADR-018: No sessions
+**Status:** Accepted, 2026-12-02 (user). Supersedes the parts of ADR-008 about sessions.
+
+**Decision**
+- A project holds one connection (TCP or CAN), line ending, local echo, terminal settings and catalog.
+- Project files get version 2. Version 1 is migrated: its active session becomes part of the project.
+
+**Why**
+- The user needs projects only. A second connection is a second project, made with Save As.
+
+**Consequences**
+- Other sessions of a version 1 file are not migrated. They stay in the `.bak` that the first save writes.
+- The project takes over the id of the session, because the history is stored under it.
+
+## ADR-019: An adapter is identified by its device ID
+**Status:** Accepted, 2026-12-02 (user).
+
+**Decision**
+- Before a channel is opened, also after a reset or a discard, its device ID is compared with that of the chosen adapter. If
+  it differs, nothing is opened and the connection ends with a message.
+- If the chosen adapter is not there, none is selected in the list. Another one is never chosen instead.
+
+**Why**
+- Channel names change while a channel is open, as soon as another adapter is unplugged ([pcan.md](pcan.md)). Commands could
+  reach another device.
+- The check comes before opening, because a wrong bitrate disturbs a bus at once.
+
+**Consequences**
+- Adapters with the same device ID, e.g. 255, can't be told apart. Then the channel name counts.
