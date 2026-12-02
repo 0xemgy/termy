@@ -118,6 +118,13 @@ def test_error_frame_gives_the_counters_and_is_muted_until_the_next_tick(rig: Ri
     assert device.error_frames[:3] == [True, False, True]
 
 
+def test_old_counters_do_not_determine_the_state(rig: Rig) -> None:
+    device = rig.start()
+    device.incoming.put(frame(bytes([1, 0x19, 0, 130]), 8, error=True))
+    rig.qtbot.waitUntil(lambda: rig.latest.tx_errors == 130)
+    rig.qtbot.waitUntil(lambda: rig.latest.state is BusState.OK, timeout=1000)
+
+
 def test_old_error_counters_disappear(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pcan, "_ERRORS_KEPT", 0.1)
     device = rig.start()
@@ -140,17 +147,94 @@ def test_bus_off_stays_until_the_user_resets(rig: Rig) -> None:
     device.incoming.put(can.CanOperationError("bus off"))
     rig.qtbot.waitUntil(lambda: rig.latest.state is BusState.OFF)
     assert rig.latest.overruns == 0
-    assert rig.channel.send(frame()) == "bus off"
+    assert "bus off" in rig.channel.send(frame())
+    assert device.closed, "waiting frames must not be sent when the bus works again"
     rig.qtbot.wait(100)
     assert len(rig.devices) == 1, "must not recover by itself"
 
     with rig.qtbot.waitSignal(rig.channel.was_reset):
         rig.channel.reset()
-    assert device.closed
     assert len(rig.devices) == 2
     rig.qtbot.waitUntil(lambda: rig.latest.state is BusState.OK)
     assert rig.channel.send(frame()) == ""
     assert len(rig.devices[1].sent) == 1
+
+
+def test_received_frames_are_passed_on_in_order_and_in_batches(rig: Rig) -> None:
+    batches: list[list[can.Message]] = []
+    rig.channel.frames.connect(batches.append)
+    device = rig.start()
+    for i in range(100):
+        device.incoming.put(frame(bytes([i])))
+    rig.qtbot.waitUntil(lambda: sum(map(len, batches)) == 100)
+    assert [m.data[0] for batch in batches for m in batch] == list(range(100))
+    assert len(batches) < 100
+
+
+def test_frames_before_an_error_are_not_lost(rig: Rig) -> None:
+    got: list[can.Message] = []
+    rig.channel.frames.connect(got.extend)
+    device = rig.start()
+    device.incoming.put(frame(b"1"))
+    device.incoming.put(can.CanOperationError("read too late"))
+    device.incoming.put(frame(b"2"))
+    device.incoming.put(frame(bytes([1, 0, 0, 5]), 8, error=True))
+    device.incoming.put(frame(b"3"))
+    rig.qtbot.waitUntil(lambda: len(got) == 3)
+    assert [bytes(m.data) for m in got] == [b"1", b"2", b"3"]
+
+
+def keep_failing(device: FakeDevice, tx_errors: int) -> None:
+    for _ in range(3):
+        device.incoming.put(frame(bytes([1, 0x19, 0, tx_errors]), 8, error=True))
+
+
+def test_unacknowledged_frames_are_discarded(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pcan, "_ACK_TIME", 0.1)
+    device = rig.start()
+    device.incoming.put(frame())
+    rig.qtbot.waitUntil(lambda: rig.latest.rx_frames == 1)
+    with rig.qtbot.waitSignal(rig.channel.discarded, timeout=3000):
+        assert rig.channel.send(frame()) == ""
+        for _ in range(20):
+            keep_failing(device, 128)
+            rig.qtbot.wait(10)
+    assert device.closed
+    assert len(rig.devices) == 2
+    assert rig.channel.send(frame()) == "", "the channel can be used at once"
+    rig.qtbot.wait(100)
+    assert rig.latest.rx_frames == 1, "the numbers go on"
+
+
+@pytest.mark.parametrize("tx_errors", [0, 50])
+def test_receive_errors_do_not_discard(rig: Rig, monkeypatch: pytest.MonkeyPatch, tx_errors: int) -> None:
+    monkeypatch.setattr(pcan, "_ACK_TIME", 0.05)
+    device = rig.start()
+    rig.channel.send(frame())
+    for _ in range(20):
+        keep_failing(device, tx_errors)
+        rig.qtbot.wait(10)
+    assert len(rig.devices) == 1
+
+
+def test_a_high_counter_with_a_single_error_does_not_discard(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pcan, "_ACK_TIME", 0.05)
+    device = rig.start()
+    for _ in range(5):
+        rig.channel.send(frame())
+        keep_failing(device, 128)
+        rig.qtbot.wait(150)
+    assert len(rig.devices) == 1
+
+
+def test_a_failing_bus_without_waiting_frames_is_left_alone(rig: Rig) -> None:
+    device = rig.start()
+    for _ in range(20):
+        keep_failing(device, 128)
+        rig.qtbot.wait(10)
+    assert len(rig.devices) == 1
 
 
 def test_lost_adapter_closes_the_channel(rig: Rig) -> None:
@@ -248,9 +332,10 @@ def test_hw_bus_off_and_user_reset(qtbot: QtBot, adapters: tuple[str, str]) -> N
     off, other = drive_into_bus_off(qtbot, adapters)
     live = Live(qtbot, other, off.bitrate)  # the cause is gone
     try:
-        assert off.channel.send(frame()) == "bus off"
+        assert "bus off" in off.channel.send(frame())
         qtbot.wait(1500)
         assert off.latest.state is BusState.OFF, "must not recover by itself"
+        assert live.latest.rx_frames == 0, "waiting frames must be discarded"
         with qtbot.waitSignal(off.channel.was_reset, timeout=3000):
             off.channel.reset()
         qtbot.waitUntil(lambda: off.latest.state is BusState.OK, timeout=3000)
@@ -309,3 +394,22 @@ def test_hw_frame_length_matches_the_bus(adapters: tuple[str, str], data: bytes)
     finally:
         a.close()
         b.close()
+
+
+@pytest.mark.hardware
+def test_hw_unacknowledged_frames_never_arrive_later(qtbot: QtBot, adapters: tuple[str, str]) -> None:
+    a = Live(qtbot, adapters[0], 500_000)
+    try:
+        with qtbot.waitSignal(a.channel.discarded, timeout=5000):
+            for _ in range(10):
+                assert a.channel.send(frame()) == ""
+        b = Live(qtbot, adapters[1], 500_000)
+        try:
+            qtbot.wait(1000)
+            assert b.latest.rx_frames == 0
+            assert a.channel.send(frame()) == ""
+            qtbot.waitUntil(lambda: b.latest.rx_frames == 1, timeout=3000)
+        finally:
+            b.channel.close()
+    finally:
+        a.channel.close()

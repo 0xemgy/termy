@@ -81,7 +81,7 @@ def test_disconnect_and_connect_again(qtbot: QtBot, monkeypatch: pytest.MonkeyPa
     w.click(w.bar.connect_button)
     qtbot.waitUntil(lambda: w.bar.connect_button.text() == "Connect")
     assert w.devices[0].closed
-    assert w.panel.values["Received"].text() == "–"
+    qtbot.waitUntil(lambda: w.panel.values["Received"].text() == "–")
     w.connect()
     assert len(w.devices) == 2
 
@@ -149,15 +149,72 @@ def test_failure_to_open_is_explained(qtbot: QtBot, monkeypatch: pytest.MonkeyPa
     assert w.bar.connect_button.text() == "Connect"
 
 
-def test_commands_are_kept_while_connected_to_can(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_commands_and_output_over_can(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
     w = Window(qtbot, monkeypatch, [ADAPTER])
+    w.bar.tx_id.setText("18DA10F1")
+    w.bar.tx_extended.setChecked(True)
+    w.bar.rx_id.setText("0x7FF")
     device = w.connect()
     line = w.window.command_panel.input
     line.setText("motor start")
     qtbot.keyClick(line, Qt.Key.Key_Return)
+    assert line.text() == ""
+    assert [bytes(m.data) for m in device.sent] == [b"motor st", b"art\r\n"]
+    assert {(m.arbitration_id, m.is_extended_id) for m in device.sent} == {(0x18DA10F1, True)}
+    for part in (b"\x1b[2", b";3Hhe", b"llo"):
+        device.incoming.put(frame(part, 0x7FF))
+    device.incoming.put(frame(b"not ours", 0x600))
+    qtbot.waitUntil(lambda: w.window._screen.text[1].strip() == "hello")
+
+
+def test_bus_off_keeps_the_command(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = Window(qtbot, monkeypatch, [ADAPTER])
+    w.connect().code = 0x10
+    qtbot.waitUntil(w.panel.banner.isVisible)
+    line = w.window.command_panel.input
+    line.setText("motor start")
+    qtbot.keyClick(line, Qt.Key.Key_Return)
     assert line.text() == "motor start"
-    assert "over CAN yet" in w.window.command_panel.feedback.text()
-    assert device.sent == []
+    assert "Nothing was sent: bus off" in w.window.command_panel.feedback.text()
+
+
+@pytest.mark.parametrize(
+    ("text", "extended"), [("800", False), ("xyz", False), ("", False), ("20000000", True)]
+)
+def test_invalid_identifiers_are_explained(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch, text: str, extended: bool
+) -> None:
+    w = Window(qtbot, monkeypatch, [ADAPTER])
+    w.bar.tx_id.setText(text)
+    w.bar.tx_extended.setChecked(extended)
+    w.click(w.bar.connect_button)
+    assert "TX identifier" in w.window.command_panel.feedback.text()
+    assert w.devices == []
+
+
+def test_the_adapter_is_found_by_its_device_id(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = Window(qtbot, monkeypatch, [ADAPTER, USED])
+    w.connect()
+    w.window.close()
+    swapped = [
+        ChannelInfo("PCAN_USBBUS1", "PCAN-USB", 255, True),
+        ChannelInfo("PCAN_USBBUS2", "PCAN-USB", 1, True),
+    ]
+    monkeypatch.setattr(connection_bar, "list_channels", lambda: swapped)
+    again = MainWindow(PcanChannel(w._open))
+    qtbot.addWidget(again)
+    assert again.connection.channels.currentData() == "PCAN_USBBUS2"
+
+
+def test_with_equal_device_ids_the_channel_counts(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+    same = [ChannelInfo(f"PCAN_USBBUS{i}", "PCAN-USB", 255, True) for i in (1, 2)]
+    w = Window(qtbot, monkeypatch, same)
+    w.bar.channels.setCurrentIndex(1)
+    w.connect()
+    w.window.close()
+    again = MainWindow(PcanChannel(w._open))
+    qtbot.addWidget(again)
+    assert again.connection.channels.currentData() == "PCAN_USBBUS2"
 
 
 def test_the_transport_is_remembered(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:

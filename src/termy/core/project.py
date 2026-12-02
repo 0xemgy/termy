@@ -55,12 +55,34 @@ class TcpConfig:
             raise ValueError("timeout and receive buffer must be positive")
 
 
+@dataclass(frozen=True)
+class CanConfig:
+    channel: str = ""
+    device_id: int | None = None  # finds the adapter when the channel numbers have changed
+    bitrate: int = 500_000
+    tx_id: int = 0x600
+    tx_extended: bool = False
+    rx_id: int = 0x601
+    rx_extended: bool = False
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for name, can_id, extended in (
+            ("TX", self.tx_id, self.tx_extended),
+            ("RX", self.rx_id, self.rx_extended),
+        ):
+            if not 0 <= can_id <= (0x1FFFFFFF if extended else 0x7FF):
+                kind = "extended" if extended else "standard"
+                raise ValueError(f"{name} identifier 0x{can_id:X} is not a valid {kind} identifier")
+
+
 @dataclass
 class Session:
     name: str
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
     transport: str = "tcp"
     tcp: TcpConfig = field(default_factory=lambda: TcpConfig("127.0.0.1", 2323))
+    can: CanConfig = field(default_factory=CanConfig)
     line_ending: str = "CRLF"
     commands: Catalog = field(default_factory=Catalog)
     extra: dict[str, Any] = field(default_factory=dict)
@@ -231,6 +253,8 @@ def _session(r: _Reader) -> Session:
     )
     if "tcp" in r.rest:
         session.tcp = _tcp(r.object("tcp"))
+    if "can" in r.rest:
+        session.can = _can(r.object("can"))
     session.extra = r.rest
     return session
 
@@ -244,6 +268,29 @@ def _tcp(r: _Reader) -> TcpConfig:
         rx_buffer=r.get("rx_buffer", 65536, lambda v: v >= 1),
         extra=r.rest,
     )
+
+
+def _can(r: _Reader) -> CanConfig:
+    fields: dict[str, Any] = {
+        "channel": r.get("channel", ""),
+        "device_id": r.get("device_id", -1, lambda v: v >= 0),
+        "bitrate": r.get("bitrate", 500_000, lambda v: v > 0),
+    }
+    if fields["device_id"] < 0:
+        fields["device_id"] = None
+    for name, default in (("tx", "0x600"), ("rx", "0x601")):
+        fields[f"{name}_extended"] = extended = r.get(f"{name}_extended", False)
+        limit = 0x1FFFFFFF if extended else 0x7FF
+        text = r.get(f"{name}_id", default, lambda v, limit=limit: _is_can_id(v, limit))
+        fields[f"{name}_id"] = int(text, 16)
+    return CanConfig(**fields, extra=r.rest)
+
+
+def _is_can_id(text: str, limit: int) -> bool:
+    try:
+        return 0 <= int(text, 16) <= limit
+    except ValueError:
+        return False
 
 
 def _filled(value: str) -> bool:
@@ -282,10 +329,18 @@ def _session_data(s: Session) -> dict[str, Any]:
         "name": s.name,
         "transport": s.transport,
         "tcp": _without_extra(s.tcp),
+        **({"can": _can_data(s.can)} if s.can != CanConfig() else {}),
         "line_ending": s.line_ending,
         **({"commands": [_command_data(c) for c in s.commands]} if len(s.commands) else {}),
         **s.extra,
     }
+
+
+def _can_data(c: CanConfig) -> dict[str, Any]:
+    data = _without_extra(c) | {"tx_id": f"0x{c.tx_id:X}", "rx_id": f"0x{c.rx_id:X}"}
+    if c.device_id is None:
+        del data["device_id"]
+    return data
 
 
 def _command_data(c: Command) -> dict[str, Any]:
@@ -293,6 +348,6 @@ def _command_data(c: Command) -> dict[str, Any]:
     return {k: v for k, v in fields.items() if v} | c.extra
 
 
-def _without_extra(config: TerminalConfig | TcpConfig) -> dict[str, Any]:
+def _without_extra(config: TerminalConfig | TcpConfig | CanConfig) -> dict[str, Any]:
     data = dict(vars(config))
     return data | data.pop("extra")

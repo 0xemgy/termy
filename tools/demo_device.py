@@ -1,17 +1,21 @@
-"""A TCP server that behaves like an ECU with a VT100 screen. Standard library only.
+"""Behaves like an ECU with a VT100 screen, over TCP or CAN.
 
-Run: uv run python tools/demo_device.py [port]      (default port 2323, only this PC can connect)
+Run: uv run python tools/demo_device.py                       TCP on 127.0.0.1:2323
+     uv run python tools/demo_device.py --can PCAN_USBBUS2    CAN, needs a second adapter for termy
 
-Commands end with CR, LF or CRLF; `help` lists them.
+Over CAN, the device starts with the first command it receives (Enter is enough). Commands end with CR, LF or
+CRLF; `help` lists them.
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import contextlib
 import math
-import sys
+import threading
 import time
+from typing import Any
 
 HELP = (
     "help, version, status, motor start, motor stop, digital_in set <name> <value>,\r\n"
@@ -20,7 +24,7 @@ HELP = (
 
 
 class Session:
-    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    def __init__(self, reader: asyncio.StreamReader, writer: Any) -> None:
         self._reader, self._writer = reader, writer
         self._start = time.monotonic()
         self._running = False
@@ -33,7 +37,7 @@ class Session:
         refresh = asyncio.create_task(self._refresh())
         try:
             buffer = b""
-            while data := await self._reader.read(1024):
+            while data := await self._read(refresh):
                 buffer += data.replace(b"\r", b"\n")
                 *lines, buffer = buffer.split(b"\n")
                 for line in lines:
@@ -44,6 +48,15 @@ class Session:
         finally:
             refresh.cancel()
             self._writer.close()
+
+    async def _read(self, refresh: asyncio.Task[None]) -> bytes:
+        """The next bytes. Ends with the refresh task, which notices first that nobody listens."""
+        read = asyncio.ensure_future(self._reader.read(1024))
+        await asyncio.wait({read, refresh}, return_when=asyncio.FIRST_COMPLETED)
+        if refresh.done():
+            read.cancel()
+            refresh.result()
+        return await read
 
     def _write(self, text: str) -> None:
         self._writer.write(text.encode())
@@ -120,7 +133,69 @@ class Session:
             self._log(f"\x1b[31munknown command:\x1b[0m {line}")
 
 
-async def serve(port: int) -> None:
+class CanLink:
+    """Frames as a byte stream, with the interface of a StreamWriter. Nothing is sent if nobody listens."""
+
+    def __init__(self, channel: str, bitrate: int, tx_id: int, rx_id: int) -> None:
+        import can  # only needed here
+
+        self._can = can
+        self._open = lambda: can.Bus(interface="pcan", channel=channel, bitrate=bitrate)
+        self._tx_id, self._rx_id = tx_id, rx_id
+        self._buffer = b""
+        self._errors = 0
+        self._bus = self._open()
+        self._stop = threading.Event()
+
+    def start_reading(self, reader: asyncio.StreamReader, loop: asyncio.AbstractEventLoop) -> None:
+        def read() -> None:
+            while not self._stop.is_set():
+                try:
+                    msg = self._bus.recv(0.1)
+                except self._can.CanError:
+                    time.sleep(0.05)
+                    continue
+                if msg and msg.is_error_frame:
+                    self._errors += 1
+                elif msg and msg.arbitration_id == self._rx_id:
+                    self._errors = 0
+                    loop.call_soon_threadsafe(reader.feed_data, bytes(msg.data))
+
+        self._thread = threading.Thread(target=read, daemon=True)
+        self._thread.start()
+
+    def write(self, data: bytes) -> None:
+        self._buffer += data
+
+    async def drain(self) -> None:
+        while self._buffer:
+            if self._errors > 500:  # the adapter repeats an unacknowledged frame thousands of times
+                raise ConnectionError("nobody acknowledges")
+            part = self._buffer[:8]
+            try:
+                self._bus.send(self._can.Message(arbitration_id=self._tx_id, data=part, is_extended_id=False))
+            except self._can.CanError:  # transmit queue full
+                await asyncio.sleep(0.01)
+                continue
+            self._buffer = self._buffer[len(part) :]
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join()
+        self._bus.shutdown()  # discards what was not acknowledged
+
+
+async def serve_can(channel: str, bitrate: int, tx_id: int, rx_id: int) -> None:
+    print(f"demo device: {channel}, {bitrate} bit/s, sends 0x{tx_id:X}, receives 0x{rx_id:X}", flush=True)
+    while True:
+        link, reader = CanLink(channel, bitrate, tx_id, rx_id), asyncio.StreamReader()
+        link.start_reading(reader, asyncio.get_running_loop())
+        first = await reader.read(1024)
+        reader.feed_data(first)
+        await Session(reader, link).run()
+
+
+async def serve_tcp(port: int) -> None:
     async def on_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         await Session(reader, writer).run()
 
@@ -130,6 +205,22 @@ async def serve(port: int) -> None:
         await server.serve_forever()
 
 
-if __name__ == "__main__":
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("port", nargs="?", type=int, default=2323)
+    parser.add_argument("--can", metavar="CHANNEL")
+    parser.add_argument("--bitrate", type=int, default=500_000)
+    parser.add_argument("--tx-id", type=lambda s: int(s, 16), default=0x601)
+    parser.add_argument("--rx-id", type=lambda s: int(s, 16), default=0x600)
+    args = parser.parse_args()
     with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(serve(int(sys.argv[1]) if len(sys.argv) > 1 else 2323))
+        if args.can:
+            asyncio.run(serve_can(args.can, args.bitrate, args.tx_id, args.rx_id))
+        else:
+            asyncio.run(serve_tcp(args.port))
+
+
+if __name__ == "__main__":
+    main()

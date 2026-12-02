@@ -2,8 +2,7 @@
 
 A VT100 terminal with an integrated command line for embedded devices, over PCAN and TCP/IP. Part of the toolsy suite.
 
-**State:** early development. The terminal and the command line work over TCP. Over CAN, only the bus panel exists so
-far.
+**State:** early development. The terminal and the command line work over TCP and CAN.
 
 ## Requirements
 - Windows, Python 3.10 or newer, [uv](https://docs.astral.sh/uv/).
@@ -19,6 +18,10 @@ To try it without a device, start the demo device in a second console and press 
 ```
 uv run python tools/demo_device.py
 uv run termy examples/demo.termy
+```
+With two PCAN adapters on one bus, the demo device also works over CAN; press Enter in termy to wake it up:
+```
+uv run python tools/demo_device.py --can PCAN_USBBUS2
 ```
 
 ## Project
@@ -56,14 +59,24 @@ The command history is stored as plain text in `TERMY_HOME`, including passwords
 | Ctrl+L | Clear the terminal (in the input line) |
 | Ctrl+C, Ctrl+A | Copy the selection, select the screen (in the terminal) |
 
-## CAN bus panel
+## CAN
 Choose CAN in the tool bar, then channel and bitrate, and press **Connect**. Only one connection, TCP or CAN, is possible
-at a time. The panel shows:
+at a time.
+- **TX** is the identifier of the commands, **RX** that of the device's output, both hexadecimal. "ext" makes an identifier
+  extended (29 bits).
+- **Framing:** the payload bytes of the frames are the stream, up to 8 per frame and without padding. Lost frames can't be
+  detected, except receive overruns.
+- **No answer:** if no device acknowledges a command within half a second, termy discards what is still waiting and says
+  so. Otherwise the adapter would send it later, when a device appears.
+
+## CAN bus panel
+The panel shows:
 - **Bus state:** OK, bus light, bus heavy, error passive or bus off.
 - **Bus load** with its peak and the last minute. Hover over the curve for single values.
 - **Error counters** of the controller while errors occur, numbers of frames, and receive overruns.
 
-After **bus off**, remove the cause (wiring, termination, bitrate) and press **Reset bus**. termy never resets by
+At **bus off**, the channel is taken off the bus and waiting commands are discarded. Remove the cause (wiring,
+termination, bitrate) and press **Reset bus**. termy never resets by
 itself. If the reset does not help, unplug the adapter and plug it in again.
 
 ## Known limitations

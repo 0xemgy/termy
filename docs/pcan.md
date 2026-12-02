@@ -57,8 +57,21 @@ Both adapters on one bus with 120 Ω, 500 kbit/s unless stated, python-can 4.6.1
 | **Not always:** `PCAN_USBBUS2` (device ID 255) stayed at BUSOFF after it was closed at the moment of bus-off | Reopening, waiting, `CAN_Reset`, auto-reset, another bitrate and 3,600 good frames did not help. It received, but PCAN-Basic refused to send |
 | Shutting down the PC and plugging the adapters in again freed it: status OK, frames in both directions | Not known which of the two did it |
 | Staying open until the reset does not prevent it: ID 255 stayed stuck in that variant, too, after 27 of 30 waiting frames had been sent before the reset | 500 kbit/s against 1 Mbit/s, one trial |
-| ID 1 recovered by reopening every time it stayed open until then. Closing it at the moment of bus-off is not tested | So the lock-up seems to depend on the adapter, not on the variant |
+| ID 1 recovered by reopening every time it stayed open until then. Closing it at the moment of bus-off is not tested | |
+| **Likely cause: reopening resets the controller of ID 1, but not that of ID 255.** After an unacknowledged frame, the TX error counter of ID 255 survives reopening (134, status BUSHEAVY), that of ID 1 does not (0, OK) | Both adapters tested the same way. That this also explains bus-off is a conclusion, not a test |
 | `PCAN_HARD_RESET_STATUS` (46, [PEAK](https://www.peak-system.com/documentation/API/PCAN-Basic.Net/html/062ab300-4119-112f-9588-84eb9703774c.htm)), which makes `CAN_Reset` reset the hardware | Rejected with ILLPARAMTYPE by both adapters (API 4.7.1, driver 4.4.0) |
+
+## Unacknowledged frames
+
+| Observation | Evidence |
+|---|---|
+| Reopening discards waiting frames on both adapters | Hardware test: 10 frames without receiver, none arrived after it appeared |
+| A leftover counter needs about 100 own frames to leave BUSHEAVY | ID 255: 94 to 102 frames |
+| So a high counter alone does not show that a frame is failing | termy also requires continuing error frames |
+
+## Termy over CAN
+Both adapters, demo device on one, termy on the other, 500 kbit/s: 20,000 bytes and commands in both directions without
+loss, with standard and extended identifiers. `flood 100` (100 kB) took 3.1 s at 98 % bus load, without overruns.
 
 ## Not tested
 - Unplugging an adapter while termy is connected.

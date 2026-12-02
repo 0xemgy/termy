@@ -24,7 +24,8 @@ Statuses:
 | 013 | One package, plotty's tooling | Accepted |
 | 014 | Vertical slices instead of the spec's stage order | Accepted |
 | 015 | Own screen as well, no pyte | Accepted |
-| 016 | Bus status, bus load and bus-off reset by the user | Accepted; one point open |
+| 016 | Bus status, bus load and bus-off reset by the user | Accepted |
+| 017 | Nothing waits on the bus | Accepted |
 
 ## Deviations from the spec
 
@@ -270,7 +271,7 @@ Conflicts inside the spec, and how they are resolved:
 - Wide and combining characters are not supported.
 
 ## ADR-016: Bus status, bus load and bus-off reset by the user
-**Status:** Accepted, 2026-12-02 (user request: like PCAN-Explorer and PCAN-View). One point is open.
+**Status:** Accepted, 2026-12-02 (user request: like PCAN-Explorer and PCAN-View).
 
 **Decision**
 - A dockable panel shows bus state, error counters, frame counts, overruns, and the bus load with peak and the last
@@ -282,7 +283,21 @@ Conflicts inside the spec, and how they are resolved:
 **Why**
 - Only the user knows whether the cause is gone.
 
-**Open**
-- The controller recovers before the user resets and then sends the waiting frames ([pcan.md](pcan.md)). Closing the
-  channel at bus-off prevents that, but one adapter could not be reset afterwards. To be decided before commands can be
-  sent (roadmap, open question 1).
+## ADR-017: Nothing waits on the bus
+**Status:** Accepted, 2026-12-02 (user).
+
+**Decision**
+- Frames that nobody acknowledges within 0.5 s are discarded by reopening the channel, and the user is told.
+- At bus-off the channel is closed at once and opened again only by the user's reset.
+
+**Why**
+- The adapter keeps repeating a frame and delivers it as soon as a device appears. During bus-off, 17 to 30 of 30 waiting
+  frames were sent before the user reset anything ([pcan.md](pcan.md)). `motor start` must not run minutes later.
+
+**Alternatives**
+- Staying open during bus-off: lets waiting commands out, and adapter ID 255 got stuck as well.
+
+**Consequences**
+- The message says "probably": a disturbed bus can look the same.
+- Adapter ID 255 does not leave bus-off by a reset and has to be re-plugged.
+- Closing at bus-off is not yet tested on hardware with adapter ID 1.

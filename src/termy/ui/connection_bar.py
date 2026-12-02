@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from dataclasses import replace
+
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QLabel,
     QLineEdit,
@@ -14,10 +17,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from termy.core.project import CanConfig
 from termy.transport.base import State
 from termy.transport.pcan import BITRATES, list_channels
 
 TCP, CAN = "tcp", "can"  # as in the project file
+DEVICE_ID = Qt.ItemDataRole.UserRole + 1
 
 
 class ConnectionBar(QToolBar):
@@ -44,12 +49,24 @@ class ConnectionBar(QToolBar):
         for bitrate in BITRATES:
             self.bitrates.addItem(f"{bitrate / 1000:g} kbit/s", bitrate)
         self.bitrates.setCurrentIndex(self.bitrates.findData(500_000))
+        self.tx_id, self.tx_extended = self._identifier("TX", "of the commands")
+        self.rx_id, self.rx_extended = self._identifier("RX", "of the device's output")
         self.connect_button = QPushButton("Connect")
 
         self.addWidget(self.transport)
         self._settings = {
             TCP: (self.host, self.port),
-            CAN: (self.channels, self.refresh_button, self.bitrates),
+            CAN: (
+                self.channels,
+                self.refresh_button,
+                self.bitrates,
+                QLabel(" TX "),
+                self.tx_id,
+                self.tx_extended,
+                QLabel(" RX "),
+                self.rx_id,
+                self.rx_extended,
+            ),
         }
         self._actions = {
             kind: [self.addWidget(widget) for widget in widgets] for kind, widgets in self._settings.items()
@@ -63,6 +80,41 @@ class ConnectionBar(QToolBar):
         self.connect_button.clicked.connect(self.toggled)
         self.refresh()
         self._on_transport()
+
+    def _identifier(self, name: str, of: str) -> tuple[QLineEdit, QCheckBox]:
+        edit = QLineEdit()
+        edit.setMaximumWidth(90)
+        edit.setToolTip(f"CAN identifier {of}, hexadecimal")
+        edit.returnPressed.connect(self.toggled)
+        extended = QCheckBox("ext")
+        extended.setToolTip(f"{name} uses an extended (29-bit) identifier")
+        return edit, extended
+
+    def show_can(self, config: CanConfig) -> None:
+        """Select the adapter by its device ID if that is unique, otherwise by its channel."""
+        ids = [self.channels.itemData(i, DEVICE_ID) for i in range(self.channels.count())]
+        same_id = [i for i, device_id in enumerate(ids) if device_id == config.device_id]
+        index = same_id[0] if len(same_id) == 1 else self.channels.findData(config.channel)
+        if index >= 0:
+            self.channels.setCurrentIndex(index)
+        self.bitrates.setCurrentIndex(max(0, self.bitrates.findData(config.bitrate)))
+        self.tx_id.setText(f"{config.tx_id:X}")
+        self.tx_extended.setChecked(config.tx_extended)
+        self.rx_id.setText(f"{config.rx_id:X}")
+        self.rx_extended.setChecked(config.rx_extended)
+
+    def can(self, old: CanConfig) -> CanConfig:
+        """The settings shown. Raises ValueError if an identifier is invalid."""
+        return replace(
+            old,
+            channel=self.channels.currentData() or old.channel,
+            device_id=self.channels.currentData(DEVICE_ID) if self.channels.count() else old.device_id,
+            bitrate=self.bitrates.currentData(),
+            tx_id=_hex("TX", self.tx_id.text()),
+            tx_extended=self.tx_extended.isChecked(),
+            rx_id=_hex("RX", self.rx_id.text()),
+            rx_extended=self.rx_extended.isChecked(),
+        )
 
     @property
     def kind(self) -> str:
@@ -98,6 +150,7 @@ class ConnectionBar(QToolBar):
         for c in list_channels():
             text = f"{c.channel} – {c.name}, ID {c.device_id}" + ("" if c.available else " (in use)")
             self.channels.addItem(text, c.channel)
+            self.channels.setItemData(self.channels.count() - 1, c.device_id, DEVICE_ID)
         self.channels.setCurrentIndex(max(0, self.channels.findData(selected)))
         self._update_button()
 
@@ -110,3 +163,10 @@ class ConnectionBar(QToolBar):
     def _update_button(self) -> None:
         possible = self.kind == TCP or self.channels.count() > 0
         self.connect_button.setEnabled(self._state is not State.DISCONNECTED or possible)
+
+
+def _hex(name: str, text: str) -> int:
+    try:
+        return int(text.strip(), 16)
+    except ValueError:
+        raise ValueError(f"{name} identifier {text!r} is not a hexadecimal number") from None

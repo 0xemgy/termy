@@ -4,7 +4,7 @@ Reasons and alternatives are in [decisions.md](decisions.md), the plan and open 
 [roadmap.md](roadmap.md), the requirements in [../spec.md](../spec.md), PCAN facts and measurements in
 [pcan.md](pcan.md), throughput in [performance.md](performance.md).
 
-**Implemented:** `term`, `core` without recording and refresh detection, `can/bus_load.py`, `transport`,
+**Implemented:** `term`, `core` without recording and refresh detection, `can`, `transport`,
 `ui/connection_bar.py`, `ui/can_panel.py`, `ui/terminal_widget.py`, `ui/command_panel.py`, `ui/controller.py` without
 recorder and player, `ui/main_window.py`, the demo device. Everything else is the agreed design. Statements
 marked **(validate)** are not yet confirmed.
@@ -53,6 +53,7 @@ src/termy/
     transport/
         base.py              Transport, RxChunk, State
         tcp.py
+        can.py               CanTransport: byte stream over a PCAN channel
         pcan.py              channel enumeration, reader thread, bus status
     ui/
         can_panel.py         bus status, bus load, bus-off reset
@@ -123,35 +124,25 @@ disconnected.
 - Data that arrived before the device closed the connection is still delivered.
 - Timeout and automatic reconnect (off by default) are settings; their dialog follows in phase 5.
 
-**PCAN** (`PcanChannel`, the base of the CAN transport)
-- python-can's `PcanBus` (ADR-002). One reader thread blocks in `recv`, publishes `BusStats` every 250 ms, and is
-  joined
-  by `close()`.
+**PCAN** (`PcanChannel`, used by `CanTransport` and by the bus panel)
+- python-can's `PcanBus` (ADR-002). One reader thread blocks in `recv`, passes frames on in batches of up to 64, publishes
+  `BusStats` every 250 ms, and is joined by `close()`.
 - **Status frames are switched off**, because python-can delivers them as data ([pcan.md](pcan.md)).
 - **Error frames** carry the error counters of the controller, but come by the thousand. After the first one they are
   switched off until the next status update.
 - **Bus state** is the PCAN status code. "Error passive" is also derived from a counter of at least 128, because the
-  PCAN-USB reports only "heavy" there.
-- **Receive errors:** python-can raises the same exception for bus-off and overrun, so the status decides. An
-  overrun is
+  PCAN-USB reports only "heavy" there. Only counters from the current interval count.
+- **Receive errors:** python-can raises the same exception for bus-off and overrun, so the status decides. An overrun is
   counted and reading goes on.
-- **Bus-off** stays until the user resets (ADR-016). Sending is refused meanwhile. Reset closes and reopens the
-  channel,
-  because `CAN_Reset` does not leave bus-off.
-- **Bus load** comes from the exact bit length of received and sent frames (up to 50 per update, extrapolated),
-  averaged
+- **Nothing waits on the bus** (ADR-017). The adapter would send a waiting command as soon as a device appears.
+  - *Not acknowledged:* 0.5 s after sending, if the TX error counter is at least 96 and error frames came in each of the
+    last two intervals, the channel is reopened. That discards what is waiting, and the user is told that the command was
+    **probably** not received.
+  - *Bus-off:* the channel is closed until the user resets. Sending is refused, and the command stays in the input.
+- **Bus load** comes from the exact bit length of received and sent frames (up to 50 per update, extrapolated), averaged
   over 1 s. Error frames and repetitions are not included.
-- **A lost adapter** is recognised by its status code and closes the channel **(validate: never unplugged in a
-  test)**.
+- **A lost adapter** is recognised by its status code and closes the channel **(validate: never unplugged in a test)**.
 - **Bitrate** is checked against python-can's list, because an unknown value silently becomes 500 kbit/s.
-- **Unacknowledged sends** *(phase 4)*: `send()` succeeding only means "queued". If no device answers, the adapter
-  keeps
-  retrying and delivers the command **later, as soon as a device appears**. If the status turns from OK to BUSHEAVY
-  after
-  a send and stays there for 500 ms, termy closes and reopens the channel, which discards the queue, and says that the
-  command was **probably** not received. This is a heuristic: receive errors can raise the same status, and echo
-  frames
-  don't help **(validate)**.
 - If queuing fails, e.g. with a full transmit queue, the rest of the command is not sent and the error is shown.
 
 ## 5. CAN stream adapter
@@ -252,7 +243,7 @@ One JSON file per project, with stable order and indentation, so it can be versi
       "transport": "can",
       "can": {
         "channel": "PCAN_USBBUS1", "bitrate": 500000,
-        "tx_id": "0x600", "rx_id": "0x18DA10F1", "rx_extended": true
+        "tx_id": "0x600", "tx_extended": false, "rx_id": "0x18DA10F1", "rx_extended": true
       },
       "line_ending": "CRLF"
     }
@@ -269,8 +260,8 @@ One JSON file per project, with stable order and indentation, so it can be versi
 - termy saves by itself after every change (quick add, connection, line ending). Without an argument it uses
   `default.termy` in termy home.
 - Saving is atomic (temporary file plus `os.replace`).
-- A name like `PCAN_USBBUS1` can mean another adapter on another PC. If `device_id` is set, the channel is found by
-  it.
+- `PCAN_USBBUS1` can mean another adapter after plugging in again. The adapter is found by `device_id` if that is unique
+  among the connected ones, otherwise by `channel`.
 
 Settings use `QSettings` with an INI file in termy home: `TERMY_HOME`, default `%LOCALAPPDATA%\termy` (ADR-009).
 
@@ -300,8 +291,8 @@ termy, at most the last second is missing.
 
 | Risk | Answer |
 |---|---|
-| A command reaches the device much later than sent, because the adapter keeps retrying, also during bus-off | Discard by reopening and tell the user (§4); must be solved before commands can be sent |
-| Reset does not free every adapter from bus-off | Open question 1 of the roadmap; re-plugging |
+| A command reaches the device much later than sent, because the adapter keeps retrying, also during bus-off | Nothing waits on the bus (§4) |
+| Reset does not free every adapter from bus-off | Adapter ID 255 does not reset its controller when reopened; re-plugging |
 | python-can hides PCAN details (error codes, status frames, bitrate fallback) | Handled in §4; replacing it with PEAK's binding stays possible |
 | Unplugging and the real device are untested | python-can's `virtual` bus in tests; hardware checklist in phase 4 |
 | Fast TCP data overloads the parser | Time budget and back-pressure |

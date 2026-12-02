@@ -30,6 +30,10 @@ _OVERRUN = 0x02 | 0x40  # controller or queue was read too late
 _BUS_LIGHT, _BUS_HEAVY, _BUS_OFF, _BUS_PASSIVE = 0x04, 0x08, 0x10, 0x40000
 _LOST = 0x1C00 | 0x4000000  # invalid handle or hardware, not initialized
 _PASSIVE_LIMIT = 128
+_WARNING_LIMIT = 96  # of the TX error counter: only failing to send raises it
+_ACK_TIME = 0.5  # s in which a frame has to be acknowledged
+_FAILING_TICKS = 2  # in a row with error frames; a high counter alone may be left from earlier
+_BATCH = 64  # frames per signal
 _ERRORS_KEPT = 2.0  # s after which error counters without a new error frame are no longer shown
 
 
@@ -124,13 +128,16 @@ class PcanChannel(QObject):
     Error frames carry the error counters, but an unacknowledged frame causes thousands per second. After
     the first one they are switched off until the next tick.
 
-    At bus-off the channel stays open and refuses to send until the user resets. The controller itself may
-    recover earlier and then sends the frames that were already queued (docs/pcan.md).
+    Frames that nobody acknowledges would be sent much later, as soon as a device appears. They are discarded
+    by reopening the channel. For the same reason, the channel is closed at bus-off until the user resets: the
+    controller recovers by itself and would send what is waiting (docs/pcan.md).
     """
 
     opened = Signal()
     closed = Signal(str)  # reason; empty if closed by `close`
     stats = Signal(object)  # BusStats, every TICK
+    frames = Signal(object)  # list of received can.Message, without error frames
+    discarded = Signal()  # frames that nobody acknowledged
     was_reset = Signal()
 
     def __init__(
@@ -144,6 +151,7 @@ class PcanChannel(QObject):
         self._stop = threading.Event()
         self._reset = threading.Event()
         self._stats = BusStats()
+        self._sent_at: float | None = None  # oldest frame that may not be acknowledged
 
     def open(self, channel: str, bitrate: int) -> None:
         """Returns at once; `opened` or `closed` follows."""
@@ -171,15 +179,17 @@ class PcanChannel(QObject):
         """Queue a frame. Returns an error text, or "" if it was queued (not: received by anyone)."""
         with self._lock:
             if self._device is None:
-                return "not connected"
-            if self._stats.state is BusState.OFF:
-                return "bus off"
+                return (
+                    "bus off, reset the bus first" if self._stats.state is BusState.OFF else "not connected"
+                )
             try:
                 self._device.send(msg)
             except can.CanError as e:
                 return str(e)
             self._stats = replace(self._stats, tx_frames=self._stats.tx_frames + 1)
             self._add_load(msg)
+            if self._sent_at is None:
+                self._sent_at = time.monotonic()
             return ""
 
     # ------------------------------------------------------------------ reader thread
@@ -195,6 +205,9 @@ class PcanChannel(QObject):
                     self._reset.clear()
                     self._connect(channel, bitrate)
                     self.was_reset.emit()
+                if self._device is None:  # bus-off: wait for the user
+                    self._stop.wait(TICK)
+                    continue
                 self._read()
                 if time.monotonic() >= self._next_tick:
                     self._tick()
@@ -208,14 +221,21 @@ class PcanChannel(QObject):
             self.closed.emit(reason)
 
     def _connect(self, channel: str, bitrate: int) -> None:
-        device = self._open_device(channel, bitrate)
+        self._address = channel, bitrate
+        self._open()
         with self._lock:
-            self._device = device
             self._load = BusLoad(bitrate)
             self._stats = BusStats()
+
+    def _open(self) -> None:
+        device = self._open_device(*self._address)
+        with self._lock:
+            self._device = device
+            self._sent_at = None
         device.set_error_frames(True)
         self._errors_on = True
         self._last_error = 0.0
+        self._error_ticks = 0
         self._last_tick = time.monotonic()
         self._next_tick = self._last_tick + TICK
 
@@ -228,23 +248,25 @@ class PcanChannel(QObject):
     def _read(self) -> None:
         device = self._device
         assert device is not None
+        frames: list[can.Message] = []
         try:
-            msg = device.recv(0.05)
+            while len(frames) < _BATCH and (msg := device.recv(0 if frames else 0.05)) is not None:
+                if msg.is_error_frame:
+                    self._on_error_frame(device, msg)
+                    break
+                frames.append(msg)
         except can.CanError:
             # The same exception for overrun and bus-off; the status tells them apart.
             with self._lock:
                 if not device.status() & _BUS_OFF:
                     self._stats = replace(self._stats, overruns=self._stats.overruns + 1)
             self._stop.wait(0.02)  # bus-off can raise again and again
-            return
-        if msg is None:
-            return
-        if msg.is_error_frame:
-            self._on_error_frame(device, msg)
-        else:
+        if frames:
             with self._lock:
-                self._stats = replace(self._stats, rx_frames=self._stats.rx_frames + 1)
-                self._add_load(msg)
+                self._stats = replace(self._stats, rx_frames=self._stats.rx_frames + len(frames))
+                for msg in frames:
+                    self._add_load(msg)
+            self.frames.emit(frames)
 
     def _on_error_frame(self, device: Device, msg: can.Message) -> None:
         self._last_error = time.monotonic()
@@ -264,6 +286,8 @@ class PcanChannel(QObject):
         device = self._device
         assert device is not None
         now = time.monotonic()
+        # Error frames are switched off after the first one, so one per tick is all there can be.
+        self._error_ticks = 0 if self._errors_on else self._error_ticks + 1
         code = device.status()
         if code & _LOST:
             raise OSError(f"the adapter is gone (PCAN status 0x{code:X})")
@@ -275,24 +299,43 @@ class PcanChannel(QObject):
             # An overrun can also show up as a status flag without an exception.
             self._stats = replace(
                 s,
-                state=_state(code, s),
+                state=_state(code, s, errors_now=self._error_ticks > 0),
                 load=load,
                 peak=max(s.peak, load),
                 overruns=s.overruns + bool(code & _OVERRUN),
             )
+            if self._stats.state is BusState.OFF:
+                self._stats = replace(self._stats, load=0.0)
             stats = self._stats
         self._last_tick, self._next_tick = now, now + TICK
-        if not self._errors_on:
+        if stats.state is BusState.OFF:
+            self._disconnect()
+        elif self._unacknowledged(now, stats):
+            self._disconnect()
+            self._open()
+            self.discarded.emit()
+        elif not self._errors_on:
             self._errors_on = True
             device.set_error_frames(True)
         self.stats.emit(stats)
 
+    def _unacknowledged(self, now: float, stats: BusStats) -> bool:
+        """Frames have been waiting for too long, and the controller still fails to send them."""
+        failing = (stats.tx_errors or 0) >= _WARNING_LIMIT and self._error_ticks >= _FAILING_TICKS
+        with self._lock:
+            if self._sent_at is None or now - self._sent_at < _ACK_TIME:
+                return False
+            self._sent_at = None
+        return failing
 
-def _state(code: int, stats: BusStats) -> BusState:
+
+def _state(code: int, stats: BusStats, errors_now: bool) -> BusState:
     if code & _BUS_OFF:
         return BusState.OFF
     # The PCAN-USB reports "heavy" even when the counters say error passive.
-    if code & _BUS_PASSIVE or max(stats.tx_errors or 0, stats.rx_errors or 0) >= _PASSIVE_LIMIT:
+    # Without new errors the counters shown are old, and the bus may have recovered.
+    counter = max(stats.tx_errors or 0, stats.rx_errors or 0) if errors_now else 0
+    if code & _BUS_PASSIVE or counter >= _PASSIVE_LIMIT:
         return BusState.PASSIVE
     if code & _BUS_HEAVY:
         return BusState.HEAVY

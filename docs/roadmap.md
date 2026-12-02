@@ -45,11 +45,12 @@ gives `start` and `status`: `stop` (`motor stop`) doesn't contain `sta`. `st` gi
 - ☑ Channel enumeration and selection, reader thread, error handling.
 - ☑ Bus status, bus load, bus-off reset by the user (ADR-016).
 - ☑ TCP and CAN in one connection bar, mutually exclusive.
-- ☐ `CanStreamCodec` (raw) and the CAN transport. Channel and bitrate in the project file.
-- ☐ Solve open question 1 before commands can be sent.
-- ☐ Discard unacknowledged commands (architecture §4).
+- ☑ `CanStreamCodec` (raw) and the CAN transport. CAN settings in the project file.
+- ☑ Waiting commands are discarded, when not acknowledged and at bus-off (ADR-017).
+- ☑ Demo device over CAN.
 - ☑ Measurements with two adapters ([pcan.md](pcan.md)).
-- ☐ Hardware checklist, run with the user: unplugging, the real device.
+- ☐ Hardware checklist, run with the user: unplugging while connected, reset after bus-off with adapter ID 1, the real
+  device.
 - ☑ Tests with two adapters, skipped when they are not connected.
 
 **Exit:** the checklist has passed with a real adapter and a real device.
@@ -81,9 +82,8 @@ gives `start` and `status`: `stop` (`motor stop`) doesn't contain `sta`. `st` gi
 ---
 
 ## Open questions
-1. **Which way out of bus-off is safe and always works?** Adapter ID 255 gets stuck until
-   it is re-plugged, whether the channel stays open or is closed at bus-off. Staying open also lets waiting commands
-   out before the reset. Not tested: closing at bus-off with ID 1. See [pcan.md](pcan.md).
+1. **Does the reset after bus-off work with adapter ID 1, when the channel was closed at once?** A short test with the
+   user's consent. ID 255 needs re-plugging in any case.
 
 ## Resolved (user, 2026-12-02)
 - **CAN framing:** plain payload bytes, up to 8 per frame, without padding; configurable RX/TX IDs, also extended

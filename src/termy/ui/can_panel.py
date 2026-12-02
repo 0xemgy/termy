@@ -132,7 +132,7 @@ class CanPanel(QWidget):
             "Reopen the channel to leave bus-off.\nFrames that were not sent yet are discarded."
         )
         self.banner = QLabel(
-            "Too many errors: the adapter refuses to send.\n"
+            "Too many errors: the channel is off the bus, and waiting frames were discarded.\n"
             "Check wiring, termination and bitrate, then reset. "
             "If that does not help, unplug the adapter and plug it in again."
         )

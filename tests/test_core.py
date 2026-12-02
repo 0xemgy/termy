@@ -215,7 +215,16 @@ FULL: dict[str, Any] = {
             },
             "line_ending": "CR",
             "commands": [{"command": "only here"}],
-            "can": {"tx_id": "0x600"},
+            "can": {
+                "channel": "PCAN_USBBUS1",
+                "device_id": 1,
+                "bitrate": 250000,
+                "tx_id": "0x18DA10F1",
+                "tx_extended": True,
+                "rx_id": "0x7FF",
+                "rx_extended": False,
+                "framing": "raw",
+            },
         }
     ],
     "default_session": "s1",
@@ -232,6 +241,7 @@ def test_everything_survives_loading_and_saving(tmp_path: Path) -> None:
     file = load(write(tmp_path / "a.termy", FULL))
     assert file.problems == []
     assert file.project.active_session.tcp.host == "ecu"
+    assert file.project.active_session.can.tx_id == 0x18DA10F1
     assert [c.command for c in file.project.catalog] == [
         "motor start",
         "digital_in set <name> <value>",
@@ -341,3 +351,23 @@ def test_home(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TERMY_HOME")
     monkeypatch.setenv("LOCALAPPDATA", "local")
     assert home() == Path("local") / "termy"
+
+
+def test_invalid_can_settings_are_named(tmp_path: Path) -> None:
+    can = {"tx_id": "0x800", "rx_id": "xyz", "bitrate": 0, "device_id": -5, "rx_extended": 1}
+    data = {"schema": "termy-project", "version": 1, "sessions": [{"id": "s", "can": can}]}
+    file = load(write(tmp_path / "a.termy", data))
+    assert sorted(p.split(":")[0].rsplit(".", 1)[1] for p in file.problems) == [
+        "bitrate",
+        "device_id",
+        "rx_extended",
+        "rx_id",
+        "tx_id",
+    ]
+    assert file.project.active_session.can == project_module.CanConfig()
+
+
+@pytest.mark.parametrize(("tx_id", "extended"), [(0x800, False), (0x20000000, True), (-1, False)])
+def test_invalid_identifiers(tx_id: int, extended: bool) -> None:
+    with pytest.raises(ValueError, match="TX identifier"):
+        project_module.CanConfig(tx_id=tx_id, tx_extended=extended)

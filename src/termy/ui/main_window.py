@@ -21,11 +21,12 @@ from termy.core.history import History
 from termy.core.project import Project, ProjectError, ProjectFile, load
 from termy.term.screen import Screen
 from termy.transport.base import State
+from termy.transport.can import CanTransport
 from termy.transport.pcan import PcanChannel
 from termy.transport.tcp import TcpTransport
 from termy.ui.can_panel import CanPanel
 from termy.ui.command_panel import CommandPanel
-from termy.ui.connection_bar import CAN, TCP, ConnectionBar
+from termy.ui.connection_bar import TCP, ConnectionBar
 from termy.ui.controller import SessionController
 from termy.ui.shortcuts import INPUT_HINT, TERMINAL_HINT, show_overview
 from termy.ui.terminal_widget import TerminalWidget
@@ -64,8 +65,6 @@ class MainWindow(QMainWindow):
 
         self.controller.screen_changed.connect(self.terminal.schedule_update)
         self.controller.state_changed.connect(self._on_state)
-        self._channel.opened.connect(lambda: self._on_state(State.CONNECTED))
-        self._channel.closed.connect(self._on_can_closed)
         self.controller.error.connect(self.command_panel.show_error)
         self.command_panel.submitted.connect(self._on_submitted)
         self.command_panel.input.clear_terminal.connect(self.terminal.clear_terminal)
@@ -116,6 +115,7 @@ class MainWindow(QMainWindow):
         project, session = self.file.project, self.file.project.active_session
         self.connection.host.setText(session.tcp.host)
         self.connection.port.setValue(session.tcp.port)
+        self.connection.show_can(session.can)
         self.connection.select(session.transport)
         history = History(home() / "history" / f"{session.id}.json")
         self.command_panel.set_session(lambda: project.catalog, history, session.line_ending)
@@ -145,9 +145,8 @@ class MainWindow(QMainWindow):
         self._hint.setText(TERMINAL_HINT if self.terminal.hasFocus() else INPUT_HINT)
 
     def _toggle_connection(self) -> None:
-        if self._state is not State.DISCONNECTED:
+        if self.controller.state is not State.DISCONNECTED:
             self.controller.disconnect_from()
-            self._channel.close()
             return
         if self.file.problems:
             self.command_panel.show_error(
@@ -156,24 +155,28 @@ class MainWindow(QMainWindow):
             return
         bar, session = self.connection, self.file.project.active_session
         try:
-            tcp = replace(session.tcp, host=bar.host.text().strip(), port=bar.port.value())
+            transport = self._transport()
         except ValueError as e:
-            if bar.kind == TCP:
-                self.command_panel.show_error(str(e))
-                return
-            tcp = session.tcp
-        if (tcp, bar.kind) != (session.tcp, session.transport):
-            session.tcp, session.transport = tcp, bar.kind
-            self._save_project()
-        if bar.kind == TCP:
-            self.controller.connect_to(TcpTransport(tcp))
+            self.command_panel.show_error(str(e))
+            return
+        before = session.tcp, session.can, session.transport
+        if isinstance(transport, TcpTransport):
+            session.tcp = transport.config
         else:
-            self._on_state(State.CONNECTING)
-            self._channel.open(bar.channels.currentData(), bar.bitrates.currentData())
+            session.can = transport.config
+        session.transport = bar.kind
+        if (session.tcp, session.can, session.transport) != before:
+            self._save_project()
+        self.controller.connect_to(transport)
         self.command_panel.input.setFocus()
 
+    def _transport(self) -> TcpTransport | CanTransport:
+        bar, session = self.connection, self.file.project.active_session
+        if bar.kind == TCP:
+            return TcpTransport(replace(session.tcp, host=bar.host.text().strip(), port=bar.port.value()))
+        return CanTransport(bar.can(session.can), self._channel)
+
     def _on_state(self, state: State) -> None:
-        self._state = state
         name = f"{self.connection.kind.upper()}: "
         self._connection_summary.setText(
             {
@@ -184,17 +187,8 @@ class MainWindow(QMainWindow):
         )
         self.connection.set_state(state)
 
-    def _on_can_closed(self, reason: str) -> None:
-        self._channel.close()  # a thread that ended by itself still has to be joined
-        self._on_state(State.DISCONNECTED)
-        if reason:
-            self.command_panel.show_error(reason)
-            self.connection.refresh()
-
     def _on_submitted(self, command: str) -> None:
-        if self._state is State.CONNECTED and self.connection.kind == CAN:
-            self.command_panel.show_error("Commands can't be sent over CAN yet. Nothing was sent.")
-        elif self.controller.send(command + self.command_panel.ending):
+        if self.controller.send(command + self.command_panel.ending):
             self.command_panel.accepted(command)
 
     def closeEvent(self, event: QCloseEvent) -> None:
