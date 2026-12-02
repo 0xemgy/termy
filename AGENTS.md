@@ -32,6 +32,7 @@ Windows first. It belongs to the **toolsy** suite (plotty, dashy, ...), so follo
 - `uv sync`: set up or refresh the environment.
 - `uv run termy`: start the application.
 - `uv run python tools/demo_device.py`: a device to connect to, on 127.0.0.1:2323.
+- `uv run --group exe pyinstaller --noconfirm tools/termy.spec`: Windows program in `dist/termy`, about 2 min.
 - `uv run pytest`: all tests. Those marked `hardware` run if two PCAN adapters on one terminated bus are free, else they
   are skipped.
 - `uv run pytest -m "not hardware"`: without adapters, about 30 s.

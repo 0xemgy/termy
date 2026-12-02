@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
@@ -130,6 +131,24 @@ def test_line_endings(window: Window, monkeypatch: pytest.MonkeyPatch) -> None:
         window.window.project.line_ending = name
         window.command(" x ")
     assert sent == [" x ", " x \r", " x \n", " x \r\n"]
+
+
+def test_control_characters_are_sent_alone_and_not_echoed(
+    window: Window, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[bytes] = []
+    window.connect()
+    window.window.controller.configure("utf-8", local_echo=True)
+    transport = window.window.controller._transport
+    monkeypatch.setattr(transport, "send", lambda data: bool(sent.append(data)) or True)
+    fed: list[bytes] = []
+    monkeypatch.setattr(window.window.controller._parser, "feed", fed.append)
+    actions = {a.text(): a for a in window.window.findChildren(QAction)}
+    actions["Ctrl+C (ETX)"].trigger()
+    actions["Esc"].trigger()
+    assert sent == [b"\x03", b"\x1b"]
+    assert not any(data in (b"\x03\r\n", b"\x1b\r\n") for data in fed)
+    assert actions["Ctrl+C (ETX)"].shortcut().isEmpty()
 
 
 def test_disconnect_and_connect_again(window: Window) -> None:

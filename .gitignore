@@ -14,6 +14,7 @@ dist/
 
 # Data produced at runtime
 *.termyrec
+!examples/demo.termyrec
 
 # OS / editors
 .DS_Store

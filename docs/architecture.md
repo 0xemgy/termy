@@ -67,6 +67,7 @@ src/termy/
         dialogs.py           project and application settings
         settings.py          application settings in an INI file
 tools/demo_device.py         TCP server that behaves like an ECU with a VT100 screen
+tools/termy.spec             PyInstaller: the Windows program (ADR-020)
 tests/  examples/
 ```
 

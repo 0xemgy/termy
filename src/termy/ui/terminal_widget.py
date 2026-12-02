@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
+from html import escape
+from itertools import groupby
+
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -151,6 +154,32 @@ class TerminalWidget(QAbstractScrollArea):
     def copy(self) -> None:
         if text := self.selection.text:
             QGuiApplication.clipboard().setText(text)
+
+    def copy_html(self) -> None:
+        """With colours and styles; programs that know no HTML get the plain text."""
+        if text := self.selection.text:
+            data = QMimeData()
+            data.setText(text)
+            data.setHtml(self.selected_html())
+            QGuiApplication.clipboard().setMimeData(data)
+
+    def selected_html(self) -> str:
+        span = self.selection.span
+        rows = [self._row_html(n) for n in range(span[0][0], span[1][0] + 1)] if span else []
+        style = f"font-family:monospace;color:{self._fg.name()};background:{self._bg.name()}"
+        return f'<pre style="{style}">{"<br>".join(rows)}</pre>'
+
+    def _row_html(self, number: int) -> str:
+        line = self.model.line_at(number)
+        start, end = self.selection.columns(number) or (0, 0)
+        parts: list[str] = []
+        for attrs, cells in groupby(range(start, end), key=lambda x: line.attrs[x]):
+            fg, bg = self._colors(attrs)
+            style = f"color:{fg.name()};background:{bg.name()}"
+            style += ";font-weight:bold" * attrs.bold + ";font-style:italic" * attrs.italic
+            style += ";text-decoration:underline" * attrs.underline
+            parts.append(f'<span style="{style}">{escape("".join(line.chars[x] for x in cells))}</span>')
+        return "".join(parts)
 
     def select_all(self) -> None:
         self.selection.select_screen()
@@ -394,6 +423,8 @@ class TerminalWidget(QAbstractScrollArea):
         copy = QAction("Copy", menu, enabled=has_selection)
         copy.setShortcut(QKeySequence.StandardKey.Copy)
         copy.triggered.connect(self.copy)
+        html = QAction("Copy as HTML", menu, enabled=has_selection)
+        html.triggered.connect(self.copy_html)
         everything = QAction("Select All", menu)
         everything.setShortcut(QKeySequence.StandardKey.SelectAll)
         everything.triggered.connect(self.select_all)
@@ -401,7 +432,7 @@ class TerminalWidget(QAbstractScrollArea):
         none.triggered.connect(self.clear_selection)
         clear = QAction("Clear Terminal", menu)
         clear.triggered.connect(self.clear_terminal)
-        menu.addActions([copy, everything, none])
+        menu.addActions([copy, html, everything, none])
         menu.addSeparator()
         menu.addAction(clear)
         return menu

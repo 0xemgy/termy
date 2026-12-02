@@ -184,7 +184,8 @@ class CanDetails(QFrame):
         super().enterEvent(event)
 
     def leaveEvent(self, event: QEvent) -> None:
-        self.hide_soon()
+        if self.isVisible():  # a late event must not cancel the next showing
+            self._hide_timer.start()
         super().leaveEvent(event)
 
     def _on_application_state(self, state: Qt.ApplicationState) -> None:

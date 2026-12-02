@@ -492,3 +492,15 @@ def test_closing_the_window_finishes_the_recording(window: MainWindow) -> None:
     assert window.controller.recorder is None
     assert window.last_recording is not None
     assert kinds(load_recording(window.last_recording))[0] == "state"
+
+
+# ---------------------------------------------------------------------- example
+
+
+def test_the_example_recording_can_be_played(qtbot: QtBot) -> None:
+    recording = load_recording(Path(__file__).parents[1] / "examples" / "demo.termyrec")
+    assert recording.skipped == 0
+    player = Player(recording)
+    player.seek(len(recording.events))
+    assert "demo ECU" in player.screen.text[0]
+    assert any("ok enable = 5" in row for row in player.screen.text)

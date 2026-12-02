@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QMimeData, QPoint, Qt
 from PySide6.QtGui import QColor, QGuiApplication
 from pytestqt.qtbot import QtBot
 
@@ -23,6 +23,9 @@ class FakeClipboard:
 
     def setText(self, text: str) -> None:
         self.text = text
+
+    def setMimeData(self, data: QMimeData) -> None:
+        self.text, self.html = data.text(), data.html()
 
 
 @pytest.fixture(autouse=True)
@@ -139,7 +142,7 @@ def test_selection_survives_updates_and_focus_is_not_stolen(rig: Rig) -> None:
 def test_context_menu(rig: Rig) -> None:
     rig.feed(b"text")
     actions = {a.text(): a for a in rig.widget.context_menu().actions() if a.text()}
-    assert list(actions) == ["Copy", "Select All", "Clear Selection", "Clear Terminal"]
+    assert list(actions) == ["Copy", "Copy as HTML", "Select All", "Clear Selection", "Clear Terminal"]
     assert not actions["Copy"].isEnabled()
     actions["Select All"].trigger()
     actions = {a.text(): a for a in rig.widget.context_menu().actions()}
@@ -252,3 +255,25 @@ def test_the_grid_is_centred_in_a_wide_window_and_never_cut_off_on_the_left(rig:
     rig.widget.resize(100, 500)
     rig.qtbot.waitUntil(lambda: rig.widget.horizontalScrollBar().maximum() > 0)
     assert rig.widget._left == 0
+
+
+def test_copy_as_html_keeps_colours_and_escapes(rig: Rig) -> None:
+    rig.feed(b"a<b \x1b[1;31mred\x1b[0m\r\nnext")
+    rig.drag((0, 0), (1, 4))
+    rig.widget.copy_html()
+    assert rig.clipboard.text == "a<b red\nnext"
+    html = rig.clipboard.html
+    assert "a&lt;b " in html
+    red = rig.widget._colors(rig.model.line_at(0).attrs[4])[0].name()
+    assert f"color:{red}" in html
+    assert 'font-weight:bold">red</span>' in html
+    assert "next</span></pre>" in html
+    assert html.count("<br>") == 1
+
+
+def test_copy_as_html_without_selection_keeps_the_clipboard(rig: Rig) -> None:
+    rig.clipboard.setText("kept")
+    rig.widget.copy_html()
+    assert rig.clipboard.text == "kept"
+    actions = {a.text(): a for a in rig.widget.context_menu().actions()}
+    assert not actions["Copy as HTML"].isEnabled()

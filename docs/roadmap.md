@@ -72,14 +72,14 @@ gives `start` and `status`: `stop` (`motor stop`) doesn't contain `sta`. `st` gi
 **Exit:** a replayed recording ends on exactly the same screen as the live connection. **Met**, with the demo device over TCP
 and CAN, and by a property test.
 
-## Phase 7 — Finish ☐
+## Phase 7 — Finish ◐
 - ☑ Feedback of the first use on the real device: CAN and 250 kbit/s as default, bus in the status bar, history of the
   identifiers, settings stored without connecting, file name in the title, row and column, cursor can be hidden, CR as
   default, Send button, history can be copied and shows repetitions and times, defaults can be restored,
   frames per identifier with reset, bus details and reset in a popup of the status bar.
-- ☐ README as listed in spec §19, example recording.
-- ☐ Copy as HTML; sending single control characters (e.g. Ctrl+C) from the menu.
-- ☐ Packaging, if wanted.
+- ☑ README as listed in spec §19, example recording.
+- ☑ Copy as HTML; sending single control characters (e.g. Ctrl+C) from the menu.
+- ◐ Windows program (ADR-020): built and tried over TCP on the development PC. Open: CAN, and a PC without Python.
 
 ## Later, on demand
 - Configurable ANSI colours, ISO-TP framing, CAN FD, serial port, alternate screen, typing directly into the terminal,

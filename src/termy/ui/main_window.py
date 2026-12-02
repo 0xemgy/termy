@@ -51,6 +51,15 @@ from termy.ui.terminal_widget import TerminalWidget
 _FILTER = "termy projects (*.termy)"
 _RECORDING_FILTER = "termy recordings (*.termyrec)"
 _RECENT_COMMANDS = 8
+# Sent without line ending. No shortcuts: Ctrl+C has to stay "copy" (spec §5.4).
+_CONTROL_CHARACTERS = [
+    ("\x03", "Ctrl+C (ETX)"),
+    ("\x04", "Ctrl+D (EOT)"),
+    ("\x1a", "Ctrl+Z (SUB)"),
+    ("\x1b", "Esc"),
+    ("\x13", "Ctrl+S (XOFF)"),
+    ("\x11", "Ctrl+Q (XON)"),
+]
 
 
 class MainWindow(QMainWindow):
@@ -167,6 +176,9 @@ class MainWindow(QMainWindow):
 
         commands = bar.addMenu("&Commands")
         self._action(commands, "&Manage Commands…", self._manage_commands)
+        control = commands.addMenu("Send &Control Character")
+        for code, text in _CONTROL_CHARACTERS:
+            self._action(control, text, lambda code=code: self.controller.send(code, echo=False))
 
         recording = bar.addMenu("&Recording")
         self._start_action = self._action(recording, "&Start", self.start_recording)

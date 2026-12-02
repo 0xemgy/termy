@@ -77,8 +77,8 @@ class Controller(QObject):
             transport.deleteLater()
             self.state_changed.emit(State.DISCONNECTED)
 
-    def send(self, text: str) -> bool:
-        """False: nothing was sent; the reason is emitted by `error`."""
+    def send(self, text: str, echo: bool = True) -> bool:
+        """False: nothing was sent; the reason is emitted by `error`. `echo` False: never echoed locally."""
         try:
             data = text.encode(self._encoding)
         except UnicodeEncodeError as e:
@@ -90,10 +90,10 @@ class Controller(QObject):
         if not self._transport.send(data):
             return False
         self._record(lambda r: r.data("tx", data))
-        if self._local_echo:
-            echo = text.rstrip("\r\n").encode(self._encoding) + b"\r\n"
-            self._record(lambda r: r.data("echo", echo))
-            self._parser.feed(echo)
+        if self._local_echo and echo:
+            echoed = text.rstrip("\r\n").encode(self._encoding) + b"\r\n"
+            self._record(lambda r: r.data("echo", echoed))
+            self._parser.feed(echoed)
             self.screen_changed.emit()
         return True
 

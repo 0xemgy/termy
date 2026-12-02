@@ -2,11 +2,12 @@
 
 A VT100 terminal with an integrated command line for embedded devices, over PCAN and TCP/IP. Part of the toolsy suite.
 
-**State:** early development. The terminal and the command line work over TCP and CAN.
+**State:** early development. It works over TCP, and over CAN with a real device.
 
 ## Requirements
-- Windows, Python 3.10 or newer, [uv](https://docs.astral.sh/uv/).
-- For CAN: a PEAK adapter with driver and PCAN-Basic. Developed with PCAN-Basic 4.7.1 and classic PCAN-USB adapters.
+- Windows. From source: Python 3.10 or newer and [uv](https://docs.astral.sh/uv/), which installs the dependencies
+  (PySide6-Essentials, python-can). Developed with Python 3.14.
+- For CAN: a PEAK adapter with driver and PCAN-Basic (64 bit). Developed with PCAN-Basic 4.7.1 and classic PCAN-USB adapters.
 
 ## Start
 ```
@@ -23,6 +24,14 @@ With two PCAN adapters on one bus, the demo device also works over CAN; press En
 ```
 uv run python tools/demo_device.py --can PCAN_USBBUS2
 ```
+
+### Windows program
+```
+uv run --group exe pyinstaller --noconfirm tools/termy.spec
+```
+This builds the folder `dist/termy` with `termy.exe` (about 110 MB). Copy the whole folder to a PC; Python is not needed
+there, for CAN the PEAK driver is. Without a console, messages go to `termy.log` in `TERMY_HOME`. The licences of the
+included libraries are in `_internal`.
 
 ## Projects
 A project file (`.termy`, JSON) holds one connection (TCP or CAN), line ending, local echo, terminal settings and the command
@@ -41,6 +50,8 @@ includes passwords.
   adds commands that are not there yet.
 - **View > Commands** shows the catalog by category and the recently used commands. A double click loads one into the input.
 - A **shortcut** such as `Ctrl+1` or `F9` loads its command into the input. Only Enter sends it.
+- **Commands > Send Control Character** sends Ctrl+C, Ctrl+D, Ctrl+Z, Esc, Ctrl+S or Ctrl+Q alone, without line ending.
+  Ctrl+C on the keyboard always copies.
 
 ## Command line
 - **Alias:** `start` sends `motor start`. It only counts as the whole line, or with exactly as many words behind it
@@ -65,6 +76,8 @@ includes passwords.
   Settings**). A command that could not be sent stays in the line.
 - Select with the mouse: drag, double-click (word), triple-click (line), Shift+click (extend). A selection stays while
   the device updates the screen, and copies what is there at that moment.
+- **Copy as HTML** in the context menu keeps colours and styles.
+- The supported VT100 sequences are listed in `docs/architecture.md` §6.
 
 | Key | Function |
 |---|---|
@@ -81,6 +94,7 @@ includes passwords.
   sequence; see **File > Project Settings**. They are detected moments, not proof that the device has finished.
 - **Open Recording** plays it: play and pause, single events, previous and next snapshot, speed from 0.1x to max, jump with
   the slider, export of all snapshots as text. It ends the connection, and nothing can be sent until you close it.
+- `examples/demo.termyrec` is a recording of the demo device.
 - Recordings contain everything, including passwords. The format is described in `docs/architecture.md` §9.
 
 ## CAN
@@ -114,6 +128,6 @@ unplug the adapter and plug it in again.
 - A recording (**Recording > Start**) shows exactly what the device sent.
 
 ## Known limitations
-- Classic CAN only.
+- Classic CAN only. PCAN nets are not supported (ADR-003).
 - The bus load does not include error frames and repeated frames.
 - An adapter can stay in bus-off even after a reset (`docs/pcan.md`).

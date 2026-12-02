@@ -28,6 +28,7 @@ Statuses:
 | 017 | Nothing waits on the bus | Accepted |
 | 018 | No sessions | Accepted |
 | 019 | An adapter is identified by its device ID | Accepted |
+| 020 | Windows program with PyInstaller, as a folder | Accepted |
 
 ## Deviations from the spec
 
@@ -338,3 +339,20 @@ Conflicts inside the spec, and how they are resolved:
 
 **Consequences**
 - Adapters with the same device ID, e.g. 255, can't be told apart. Then the channel name counts.
+
+## ADR-020: Windows program with PyInstaller, as a folder
+**Status:** Accepted, 2026-12-02 (the user wants an exe).
+
+**Decision**
+- `tools/termy.spec` builds `dist/termy` with `termy.exe` and its libraries. PyInstaller is in a dependency group of its own.
+- No console; the log goes to `termy.log` in termy home, rewritten at every start.
+- `PCANBasic.dll` is not included. It belongs to the driver on the PC.
+
+**Why**
+- A folder keeps the Qt libraries (LGPL) as replaceable files and starts without unpacking (about 2 s). A single file would
+  unpack about 110 MB at every start.
+- PyInstaller supports Python 3.14.
+
+**Consequences**
+- The whole folder has to be copied. It is not signed, so Windows may warn.
+- python-can (LGPL) is pure Python inside the program. It can be replaced by building again from source.
