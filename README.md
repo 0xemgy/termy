@@ -28,7 +28,7 @@ uv run python tools/demo_device.py --can PCAN_USBBUS2
 A project file (`.termy`, JSON) holds one connection (TCP or CAN), line ending, local echo, terminal settings and the command
 catalog. For a second device, make a second project with **Save Project As**.
 - **File** menu: new, open, save as, recent projects, project settings, application settings (font, colours, cursor, number
-  of history rows). Host, port, channel and identifiers are in the tool bar.
+  of history rows). Both have **Restore Defaults**. Host, port, channel and identifiers are in the tool bar.
 - termy saves changes by itself. Without an argument it opens the last project.
 - Switching asks before it ends a connection, and clears the terminal.
 
@@ -46,7 +46,9 @@ includes passwords.
 - **Alias:** `start` sends `motor start`. It only counts as the whole line, or with exactly as many words behind it
   as its command has placeholders: `di enable 1` sends `digital_in set enable 1`. `start bootloader` is sent as typed.
 - **Placeholders** such as `<name>` have to be filled in before a line is sent. Ctrl+Enter sends any line as typed.
-- Click an entry of the history to load it. Nothing is sent by that, nor by choosing a suggestion.
+- Click an entry of the history to load it. Nothing is sent by that, nor by choosing a suggestion. Drag to select text in
+  the history and copy it with Ctrl+C or the context menu. **View > Command Times** shows when a command was sent: under the
+  mouse (default), always, or not at all.
 
 | Key | Function |
 |---|---|
@@ -58,8 +60,9 @@ includes passwords.
 | F1 | All shortcuts |
 
 ## Terminal
-- Choose TCP in the tool bar, enter host and port and press **Connect**. Type commands in the line at the
-  bottom; Enter sends them with the chosen line ending. A command that could not be sent stays in the line.
+- Choose TCP in the tool bar, enter host and port and press **Connect** on the left. Type commands in the line at the
+  bottom; Enter or **Send** sends them with the line ending of the project (CR by default, **File > Project
+  Settings**). A command that could not be sent stays in the line.
 - Select with the mouse: drag, double-click (word), triple-click (line), Shift+click (extend). A selection stays while
   the device updates the screen, and copies what is there at that moment.
 
@@ -69,11 +72,22 @@ includes passwords.
 | Ctrl+L | Clear the terminal (in the input line) |
 | Ctrl+C, Ctrl+A | Copy the selection, select the screen (in the terminal) |
 
+**View** menu: show or hide the cursor; show row and column under the mouse, always, or not at all.
+
+## Recording and playback
+- **Recording** menu: start, pause, stop, take a snapshot, save as. Everything that is received and sent goes to a
+  `.termyrec` file in `TERMY_HOME`, also if you don't save it elsewhere. The status bar shows the recorded time.
+- **Snapshots** are taken before the device clears the screen, when it has been silent for a second, and after a marker
+  sequence; see **File > Project Settings**. They are detected moments, not proof that the device has finished.
+- **Open Recording** plays it: play and pause, single events, previous and next snapshot, speed from 0.1x to max, jump with
+  the slider, export of all snapshots as text. It ends the connection, and nothing can be sent until you close it.
+- Recordings contain everything, including passwords. The format is described in `docs/architecture.md` §9.
+
 ## CAN
 Choose CAN in the tool bar, then channel and bitrate, and press **Connect**. Only one connection, TCP or CAN, is possible
 at a time.
-- **TX** is the identifier of the commands, **RX** that of the device's output, both hexadecimal. "ext" makes an identifier
-  extended (29 bits).
+- **TX ID** is the identifier of the commands, **RX ID** that of the device's output. Both are hexadecimal, with or without
+  0x. "ext" makes an identifier extended (29 bits). Identifiers used before are in the list.
 - **Adapter:** it is recognised by its device ID, because the channel names change when adapters are unplugged. If it is
   missing, termy selects none. Give your adapters different device IDs.
 - **Framing:** the payload bytes of the frames are the stream, up to 8 per frame and without padding. Lost frames can't be
@@ -81,15 +95,23 @@ at a time.
 - **No answer:** if no device acknowledges a command within half a second, termy discards what is still waiting and says
   so. Otherwise the adapter would send it later, when a device appears.
 
-## CAN bus panel
-The panel shows:
+## CAN bus in the status bar
+While CAN is connected, the status bar shows:
 - **Bus state:** OK, bus light, bus heavy, error passive or bus off.
-- **Bus load** with its peak and the last minute. Hover over the curve for single values.
-- **Error counters** of the controller while errors occur, numbers of frames, and receive overruns.
+- **Bus load** of the last minute, now and the peak.
+- **Frames:** received with the RX ID, sent with the TX ID, and all received ones. Error counters and receive overruns are
+  added when there are any.
 
-At **bus off**, the channel is taken off the bus and waiting commands are discarded. Remove the cause (wiring,
-termination, bitrate) and press **Reset bus**. termy never resets by
-itself. If the reset does not help, unplug the adapter and plug it in again.
+Move the mouse over it for the rest: a larger load graph with single values, what the numbers mean, **Reset counters** and
+**Reset bus**. The shortcut hints are hidden meanwhile; F1 shows them.
+
+At **bus off**, the channel is taken off the bus and waiting commands are discarded. Remove the cause (wiring, termination,
+bitrate), move the mouse over the bus state and press **Reset bus**. termy never resets by itself. If the reset does not help,
+unplug the adapter and plug it in again.
+
+## If the screen looks wrong
+- **Help > Unsupported Sequences** lists what the device sent and termy ignored.
+- A recording (**Recording > Start**) shows exactly what the device sent.
 
 ## Known limitations
 - Classic CAN only.

@@ -51,7 +51,7 @@ gives `start` and `status`: `stop` (`motor stop`) doesn't contain `sta`. `st` gi
 - ☑ Measurements with two adapters ([pcan.md](pcan.md)).
 - ☑ Reset after bus-off with adapter ID 1.
 - ☑ Unplugging while connected.
-- ☐ The real device (not at hand yet).
+- ◐ The real device: connecting, reading and writing work (user); see open question 1.
 - ☑ Tests with two adapters, skipped when they are not connected.
 
 **Exit:** the checklist has passed with a real adapter and a real device.
@@ -63,16 +63,21 @@ gives `start` and `status`: `stop` (`motor stop`) doesn't contain `sta`. `st` gi
 - ☑ A question before a connection is ended by switching.
 - ☑ The adapter is checked by its device ID (ADR-019).
 
-**Exit:** a project for TCP and one for CAN can be used on a second PC (pending, by the user).
+**Exit:** a project for TCP and one for CAN can be used on a second PC. CAN: met (user, with a real device); TCP: not tried.
 
-## Phase 6 — Recording and playback ☐
-- ☐ Recorder, refresh detection, snapshots.
-- ☐ Player: speed, stepping, snapshot navigation, text export.
+## Phase 6 — Recording and playback ☑
+- ☑ Recorder, refresh detection, snapshots.
+- ☑ Player: speed, stepping, snapshot navigation, text export.
 
-**Exit:** a replayed recording ends on exactly the same screen as the live session.
+**Exit:** a replayed recording ends on exactly the same screen as the live connection. **Met**, with the demo device over TCP
+and CAN, and by a property test.
 
 ## Phase 7 — Finish ☐
-- ☐ README as listed in spec §19, example project and recording.
+- ☑ Feedback of the first use on the real device: CAN and 250 kbit/s as default, bus in the status bar, history of the
+  identifiers, settings stored without connecting, file name in the title, row and column, cursor can be hidden, CR as
+  default, Send button, history can be copied and shows repetitions and times, defaults can be restored,
+  frames per identifier with reset, bus details and reset in a popup of the status bar.
+- ☐ README as listed in spec §19, example recording.
 - ☐ Copy as HTML; sending single control characters (e.g. Ctrl+C) from the menu.
 - ☐ Packaging, if wanted.
 
@@ -83,7 +88,15 @@ gives `start` and `status`: `stop` (`motor stop`) doesn't contain `sta`. `st` gi
 ---
 
 ## Open questions
-None.
+1. **Misplaced row on the real device** (user, 2026-12-02): the time of the uppermost row appears in the second or third
+   lowest row, with the right column; the uppermost row seems to stay empty. Not reproduced: of 7,000 random sequences, 11
+   differ from xterm.js 6.0.0, none of them ordinary. Possible: too low a window hid the uppermost row (fixed), a scroll region
+   with relative movement or origin mode, another number of rows. Needed: a recording of the device.
+2. **PCAN nets through CanApi2.dll** (user, 2026-12-02): nice to have. The user's nets are shared with PCAN-View,
+   PCAN-Explorer and custom tools. Possible in principle with ctypes, next to `PcanDevice`; ADR-003 would be superseded.
+   The user has the DLL and may look for its header; without it the signatures are not known. Also open: 64-bit or not, and
+   what replaces reopening the channel. In a net the hardware belongs to several programs, so discarding and bus-off reset
+   (ADR-017) can't work the same way.
 
 ## Resolved (user, 2026-12-02)
 - **CAN framing:** plain payload bytes, up to 8 per frame, without padding; configurable RX/TX IDs, also extended

@@ -4,9 +4,7 @@ Reasons and alternatives are in [decisions.md](decisions.md), the plan and open 
 [roadmap.md](roadmap.md), the requirements in [../spec.md](../spec.md), PCAN facts and measurements in
 [pcan.md](pcan.md), throughput in [performance.md](performance.md).
 
-**Implemented:** `term`, `core` without recording and refresh detection, `can`, `transport`,
-`ui` without recorder and player, the demo device. Everything else is the agreed design. Statements
-marked **(validate)** are not yet confirmed.
+Everything described here is implemented. Statements marked **(validate)** are not yet confirmed.
 
 ---
 
@@ -41,11 +39,13 @@ src/termy/
         files.py             termy home, atomic writing
         project.py           Project, validation, migration
         recording.py         .termyrec writer and reader
-        refresh.py           refresh detection
+        refresh.py           when to take a snapshot
     term/                    no Qt
         parser.py            byte parser (state machine)
         screen.py            grid, cursor, modes, scrollback, resize
         selection.py         selected positions and their text
+        snapshot.py          screen as data and back
+        replay.py            events of a recording applied to a screen
     can/                     no Qt
         bus_load.py          frame length and bus load
         stream.py            CanStreamCodec: frames <-> bytes
@@ -55,13 +55,14 @@ src/termy/
         can.py               CanTransport: byte stream over a PCAN channel
         pcan.py              channel enumeration, reader thread, bus status
     ui/
-        can_panel.py         bus status, bus load, bus-off reset
+        can_status.py        bus in the status bar; popup with details, bus-off reset, counter reset
         connection_bar.py    choice of TCP or CAN, its settings, one Connect button
         main_window.py       window, menus, status bar, hint bar
         shortcuts.py         texts of the hint bar and the F1 overview
-        controller.py        Controller, Player
+        controller.py        Controller: transport, terminal and recorder meet
+        player.py            Player, playback bar
         terminal_widget.py   painting, selection, clipboard
-        command_panel.py     history strip, input line, popup
+        command_panel.py     history strip, input line, Send button, popup
         command_manager.py   command manager (dialog), command browser (dock)
         dialogs.py           project and application settings
         settings.py          application settings in an INI file
@@ -87,7 +88,7 @@ Frozen dataclasses with explicit validation. No validation library.
 | `TerminalConfig` | `cols=80`, `rows=23`, `scrollback=2000`, `encoding`, font, colours, cursor |
 | `TcpConfig` | `host`, `port`, `timeout_ms`, `auto_reconnect`, `rx_buffer` |
 | `CanConfig` | `channel`, `device_id`, `bitrate`, `tx_id`, `tx_extended`, `rx_id`, `rx_extended` |
-| `Project` | `schema`, `version`, `id` (UUID), `name`, `description`, `terminal`, `transport`, `tcp`, `can`, `line_ending`, `local_echo`, `commands` |
+| `Project` | `schema`, `version`, `id` (UUID), `name`, `description`, `terminal`, `transport`, `tcp`, `can`, `line_ending`, `local_echo`, `snapshots`, `commands` |
 | `Snapshot` | time, reason, size, cursor, rows as runs of (text, attributes) |
 
 There are no sessions: one project is one device or connection (ADR-018). Runtime state
@@ -124,7 +125,7 @@ disconnected.
 - Data that arrived before the device closed the connection is still delivered.
 - Timeout and automatic reconnect (off by default) are settings; their dialog follows in phase 5.
 
-**PCAN** (`PcanChannel`, used by `CanTransport` and by the bus panel)
+**PCAN** (`PcanChannel`, used by `CanTransport` and by the status bar)
 - python-can's `PcanBus` (ADR-002). One reader thread blocks in `recv`, passes frames on in batches of up to 64, publishes
   `BusStats` every 250 ms, and is joined by `close()`.
 - **Status frames are switched off**, because python-can delivers them as data ([pcan.md](pcan.md)).
@@ -197,8 +198,8 @@ Three layers: **parser** (bytes to actions), **screen** (grid and state), **widg
 | DEC line drawing | Replies to DSR and DA, unless switched on (ADR-007) |
 
 **Widget**
-- Cells have a fixed size and the grid never depends on the window. A larger window shows a margin, a smaller one
-  scroll bars.
+- Cells have a fixed size and the grid never depends on the window. The widget asks for enough height for all rows, as far
+  as the PC's screen allows it; otherwise there are scroll bars and the lowest rows are shown.
 - Painting happens at most every 16 ms and only for dirty rows.
 - A flood of data can't freeze the window: the TCP transport delivers at most 4096 bytes per event-loop turn.
 - Lines have absolute numbers that stay the same when they scroll. View and selection use them. Limit: if a region
@@ -219,7 +220,9 @@ Three layers: **parser** (bytes to actions), **screen** (grid and state), **widg
 - **Quick add:** Ctrl+D, or the context menu of a history entry, adds the line to the catalog without a dialog. termy
   can't know whether a command worked, so this stays the user's decision.
 - **Ctrl+R** searches the history while typing. Enter takes a hit over, a second Enter sends it.
-- **History** is per project and stored in termy home, not in the project file (ADR-008). It stores what was sent.
+- **History** is per project and stored in termy home, not in the project file (ADR-008). It stores what was sent, each
+  time, with the time. Up and Down skip repetitions, search and suggestions show a command once. Histories of older versions
+  have no times.
 - **Shortcuts** are shown in a one-line hint bar that depends on the focused widget, and in full with F1. F6 focuses
   the input from anywhere.
 
@@ -230,7 +233,7 @@ One JSON file per project, with stable order and indentation, so it can be versi
 ```json
 {
   "schema": "termy-project",
-  "version": 2,
+  "version": 3,
   "id": "0b0f3c9e-6a0e-4a43-9a52-3d1f3f6c5a11",
   "name": "Motor ECU",
   "terminal": { "cols": 80, "rows": 23, "scrollback": 2000, "encoding": "utf-8" },
@@ -243,7 +246,7 @@ One JSON file per project, with stable order and indentation, so it can be versi
     "channel": "PCAN_USBBUS1", "device_id": 1, "bitrate": 500000,
     "tx_id": "0x600", "tx_extended": false, "rx_id": "0x18DA10F1", "rx_extended": true
   },
-  "line_ending": "CRLF",
+  "line_ending": "CR",
   "commands": [
     { "command": "motor start", "alias": "start", "category": "Motor" },
     { "command": "digital_in set <name> <value>" }
@@ -251,15 +254,18 @@ One JSON file per project, with stable order and indentation, so it can be versi
 }
 ```
 
-`transport` says which of `tcp` and `can` is used.
+`transport` says which of `tcp` and `can` is used. Defaults are CAN, 250 kbit/s and CR.
 
 - **Missing fields** get their default. **Unknown fields** are kept and written back.
 - **Invalid values** are reported with their path and replaced by their default. The project loads but can't connect
   until the file is corrected. The first save keeps the original as `.bak`.
 - **Older versions** are migrated step by step, also with a `.bak`. **Newer versions** open read-only. A file that is
   no project at all is never overwritten.
+- What the connection bar shows belongs to the project, also without connecting. Invalid input is not stored.
 - termy saves by itself after every change. Without an argument it opens the last project, or `default.termy` in termy
   home.
+- The defaults up to version 2 were TCP, 500 kbit/s and CRLF. The migration writes them where they are missing, so that
+  nothing changes silently.
 - Version 1 had sessions. Its active session becomes part of the project; the others are only left in the `.bak`.
 - **Save As** makes a project of its own, with a new id and therefore its own, empty history.
 - Commands are exported and imported as `termy-commands` JSON; a whole project can be imported, too.
@@ -269,30 +275,50 @@ One JSON file per project, with stable order and indentation, so it can be versi
 
 Switching the project asks before it ends a connection, and clears the terminal.
 
-Settings (font, colours, cursor, history rows, recent projects, window) use `QSettings` with an INI file in termy home:
+Settings (font, colours, cursor, history rows, command times, recent projects, window) use `QSettings` with an INI file in termy home:
 `TERMY_HOME`, default `%LOCALAPPDATA%\termy` (ADR-009).
 
 ## 9. Recording (`.termyrec`)
 
 JSON Lines: one header, then one event per line, written from the start and flushed every second. After a crash of
-termy, at most the last second is missing.
+termy, at most the last second is missing; an incomplete last line is left out when reading. Recordings are written to
+`recordings` in termy home and never overwrite a file.
 
 ```
-{"schema":"termy-rec","version":1,"started":"2026-12-02T09:14:03Z","project":{...},"terminal":{"cols":80,"rows":23}}
-{"t":1532000,"e":"rx","d":"\u001b[2J\u001b[1;1HMotor","can":[["0x601",183.0021,"1b5b324a1b5b313b"],...]}
+{"schema":"termy-rec","version":1,"started":"2026-12-02T09:14:03.123+00:00","project":{"id":"...","name":"Motor ECU"},
+ "transport":"can PCAN_USBBUS1, 500 kbit/s","terminal":{"cols":80,"rows":23},"encoding":"utf-8"}
+{"t":0,"e":"state","encoding":"utf-8","screen":{...},"parser":{...}}
+{"t":1532000,"e":"rx","d":"\u001b[2J\u001b[1;1HMotor","can":[["0x601",false,183.0021,"1b5b324a1b5b313b"],...]}
 {"t":2210455,"e":"tx","d":"motor start\r\n"}
 {"t":2950000,"e":"snap","why":"idle","screen":{...}}
 ```
 
-- `t` is nanoseconds since the start (monotonic). `d` maps each byte to the code point of the same value (latin-1),
-  which is lossless and readable.
-- Events: `rx`, `tx`, `snap`, `resize`, `clear` (local), `echo`, `pause`, `resume`, `state`. Everything that changes
-  the screen is recorded; otherwise playback would differ from what the user saw.
-- **Playback** replays `rx`, `resize`, `clear` and `echo`. Speed only changes the timer. Stepping goes event by event.
-- **Snapshots** are shown directly from the file. Continuing playback from one replays from the start without delays.
+- `t` is nanoseconds since the start (monotonic), without pauses. `d` maps each byte to the code point of the same value
+  (latin-1), which is lossless and readable. `can` lists identifier, extended, time stamp of the adapter and payload.
 
-**Refresh detection** (ADR-011) creates snapshots manually, after idle time, on a configured marker sequence, and
-**just before** a clear-screen. They are labelled as detected, never as complete.
+| Event | Meaning | Changes the screen |
+|---|---|---|
+| `state` | Complete state of screen and parser; at the start and after a pause | yes |
+| `rx`, `echo` | Received data, local echo | yes |
+| `resize`, `clear`, `parser` | By the user; a new parser after connecting or changing the encoding | yes |
+| `tx` | Sent data | no |
+| `snap` | Snapshot with its reason: `manual`, `idle`, `marker`, `clear` | no |
+| `pause`, `resume`, `link` | Pause; state of the connection | no |
+
+- **Exactness:** everything that changes the screen is recorded, and a state contains also what is not visible (modes, scroll
+  region, a sequence or character that is still incomplete). A replay therefore ends on the same screen. A property test
+  checks this for random data. The scrollback from before the start is not part of it.
+- **A command that was sent only in part** over CAN is not recorded as `tx`.
+- **Playback** runs on a screen of its own, through the same parser. It ends the connection after asking, and nothing can be
+  sent meanwhile. Speed only changes the timer. Stepping goes to the next event that can change the screen. Jumping back
+  replays from the start.
+- **Snapshots** are shown from the file, because one before a clear lies in the middle of an event.
+- **Damaged** lines are skipped with a message; a damaged event ends the playback with a message.
+
+**Refresh detection** (ADR-011, settings in the project) takes snapshots before the device clears the screen (ED 2, ED 0 in
+the first cell, RIS; at most every 100 ms), once the screen has been without new data for a time, and exactly at the end of a
+marker sequence. Automatic ones are left out if the screen is empty or unchanged. They are labelled with their reason, never
+as complete.
 
 ## 10. Risks
 

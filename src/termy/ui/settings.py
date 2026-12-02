@@ -12,7 +12,9 @@ from PySide6.QtGui import QColor
 from termy.core.files import home
 
 RECENT = 8
-CURSORS = ("block", "underline", "bar", "hidden")
+RECENT_IDENTIFIERS = 12
+CURSORS = ("block", "underline", "bar")
+SHOWN = ("off", "hover", "always")  # when row and column, or the times of commands, are shown
 
 
 @dataclass(frozen=True)
@@ -22,6 +24,9 @@ class Appearance:
     foreground: str = "#d4d4d4"
     background: str = "#1e1e1e"
     cursor: str = "block"
+    show_cursor: int = 1
+    position: str = "hover"
+    times: str = "hover"
     history_rows: int = 4
 
 
@@ -45,6 +50,9 @@ class Settings:
             values["history_rows"] = default.history_rows
         if values["cursor"] not in CURSORS:
             values["cursor"] = default.cursor
+        for name in ("position", "times"):
+            if values[name] not in SHOWN:
+                values[name] = getattr(default, name)
         for name in ("foreground", "background"):
             if not QColor(values[name]).isValid():
                 values[name] = getattr(default, name)
@@ -68,6 +76,17 @@ class Settings:
         path = path.resolve()
         paths = [path, *(p for p in self.recent if p != path)]
         self._ini.setValue("recent", [str(p) for p in paths[:RECENT]])
+
+    # ------------------------------------------------------------------ CAN identifiers
+
+    def identifiers(self, name: str) -> list[str]:
+        """Used TX or RX identifiers, newest first, e.g. "0x600" or "0x18DA10F1 ext"."""
+        value: Any = self._ini.value(f"identifiers/{name}", [])
+        return [value] if isinstance(value, str) else [str(v) for v in value or []]
+
+    def add_identifier(self, name: str, text: str) -> None:
+        texts = [text, *(t for t in self.identifiers(name) if t != text)]
+        self._ini.setValue(f"identifiers/{name}", texts[:RECENT_IDENTIFIERS])
 
     # ------------------------------------------------------------------ window
 

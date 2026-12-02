@@ -13,10 +13,11 @@ from typing import Any, TypeVar
 
 from termy.core.commands import Catalog, Command
 from termy.core.files import write_atomically
+from termy.core.refresh import parse_marker
 
 SCHEMA = "termy-project"
 COMMANDS_SCHEMA = "termy-commands"
-VERSION = 2
+VERSION = 3
 COMMANDS_VERSION = 1
 LINE_ENDINGS = {"None": "", "CR": "\r", "LF": "\n", "CRLF": "\r\n"}
 
@@ -58,7 +59,7 @@ class TcpConfig:
 class CanConfig:
     channel: str = ""
     device_id: int | None = None  # finds the adapter when the channel numbers have changed
-    bitrate: int = 500_000
+    bitrate: int = 250_000
     tx_id: int = 0x600
     tx_extended: bool = False
     rx_id: int = 0x601
@@ -75,17 +76,31 @@ class CanConfig:
                 raise ValueError(f"{name} identifier 0x{can_id:X} is not a valid {kind} identifier")
 
 
+@dataclass(frozen=True)
+class SnapshotConfig:
+    """When a recording takes snapshots by itself."""
+
+    on_clear: bool = True
+    idle_ms: int = 1000  # 0: not
+    marker: str = ""  # with escapes, e.g. ESC as \x1b; empty: none
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        parse_marker(self.marker)
+
+
 @dataclass
 class Project:
     name: str
     id: str = field(default_factory=lambda: str(uuid.uuid4()))  # names the history
     description: str = ""
     terminal: TerminalConfig = field(default_factory=TerminalConfig)
-    transport: str = "tcp"
+    transport: str = "can"
     tcp: TcpConfig = field(default_factory=lambda: TcpConfig("127.0.0.1", 2323))
     can: CanConfig = field(default_factory=CanConfig)
-    line_ending: str = "CRLF"
+    line_ending: str = "CR"
     local_echo: bool = False
+    snapshots: SnapshotConfig = field(default_factory=SnapshotConfig)
     commands: Catalog = field(default_factory=Catalog)
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -195,8 +210,19 @@ def _names(command: Any) -> set[str]:
     return {v for v in values if isinstance(v, str) and v}
 
 
+def _with_old_defaults(data: dict[str, Any]) -> dict[str, Any]:
+    """The defaults up to version 2 were TCP, 500 kbit/s and CRLF."""
+    can = data.get("can", {})
+    if isinstance(can, dict):
+        data = data | {"can": {"bitrate": 500_000} | can}
+    return {"transport": "tcp", "line_ending": "CRLF"} | data
+
+
 # Version -> function that turns the data of this version into the next one.
-MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {1: _without_sessions}
+MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    1: _without_sessions,
+    2: _with_old_defaults,
+}
 
 
 # ---------------------------------------------------------------------- reading
@@ -248,11 +274,12 @@ def _project(r: _Reader, default_name: str) -> Project:
         id=r.get("id", str(uuid.uuid4()), _filled),
         description=r.get("description", ""),
         terminal=_terminal(r.object("terminal")),
-        transport=r.get("transport", "tcp", _filled),
+        transport=r.get("transport", "can", _filled),
         tcp=_tcp(r.object("tcp")),
         can=_can(r.object("can")),
-        line_ending=r.get("line_ending", "CRLF", lambda v: v in LINE_ENDINGS),
+        line_ending=r.get("line_ending", "CR", lambda v: v in LINE_ENDINGS),
         local_echo=r.get("local_echo", False),
+        snapshots=_snapshots(r.object("snapshots")),
         commands=_catalog(r),
     )
     project.extra = r.rest
@@ -286,6 +313,23 @@ def _add_command(catalog: Catalog, r: _Reader) -> None:
         r.problem("command", str(e))
 
 
+def _snapshots(r: _Reader) -> SnapshotConfig:
+    return SnapshotConfig(
+        on_clear=r.get("on_clear", True),
+        idle_ms=r.get("idle_ms", 1000, lambda v: 0 <= v <= 3_600_000),
+        marker=r.get("marker", "", _is_marker),
+        extra=r.rest,
+    )
+
+
+def _is_marker(text: str) -> bool:
+    try:
+        parse_marker(text)
+    except ValueError:
+        return False
+    return True
+
+
 def _tcp(r: _Reader) -> TcpConfig:
     return TcpConfig(
         host=r.get("host", "127.0.0.1", _filled),
@@ -301,7 +345,7 @@ def _can(r: _Reader) -> CanConfig:
     fields: dict[str, Any] = {
         "channel": r.get("channel", ""),
         "device_id": r.get("device_id", -1, lambda v: v >= 0),
-        "bitrate": r.get("bitrate", 500_000, lambda v: v > 0),
+        "bitrate": r.get("bitrate", 250_000, lambda v: v > 0),
     }
     if fields["device_id"] < 0:
         fields["device_id"] = None
@@ -345,9 +389,10 @@ def to_data(p: Project) -> dict[str, Any]:
         "terminal": _without_extra(p.terminal),
         "transport": p.transport,
         "tcp": _without_extra(p.tcp),
-        **({"can": _can_data(p.can)} if p.can != CanConfig() else {}),
+        "can": _can_data(p.can),
         "line_ending": p.line_ending,
         **({"local_echo": True} if p.local_echo else {}),
+        **({"snapshots": _without_extra(p.snapshots)} if p.snapshots != SnapshotConfig() else {}),
         "commands": [_command_data(c) for c in p.commands],
         **p.extra,
     }
@@ -365,6 +410,6 @@ def _command_data(c: Command) -> dict[str, Any]:
     return {k: v for k, v in fields.items() if v} | c.extra
 
 
-def _without_extra(config: TerminalConfig | TcpConfig | CanConfig) -> dict[str, Any]:
+def _without_extra(config: TerminalConfig | TcpConfig | CanConfig | SnapshotConfig) -> dict[str, Any]:
     data = dict(vars(config))
     return data | data.pop("extra")

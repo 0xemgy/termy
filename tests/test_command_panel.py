@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+from datetime import datetime
+from types import SimpleNamespace
+
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
 from termy.core.commands import Catalog, Command
-from termy.core.history import History
-from termy.ui.command_panel import CommandPanel
+from termy.core.history import Entry, History
+from termy.ui import command_panel
+from termy.ui.command_panel import CommandPanel, HistoryStrip
 
 Key = Qt.Key
 CTRL = Qt.KeyboardModifier.ControlModifier
@@ -29,7 +33,7 @@ class Rig:
         self.history = History()
         for entry in history:
             self.history.add(entry)
-        self.panel.set_project(lambda: CATALOG, self.history, "CRLF")
+        self.panel.set_project(lambda: CATALOG, self.history)
         self.sent: list[str] = []
         self.added: list[str] = []
         self.online = True
@@ -71,7 +75,7 @@ def test_enter_sends_and_clears(rig: Rig) -> None:
     rig.type("version")
     assert rig.press(Key.Key_Return) == ""
     assert rig.sent == ["version"]
-    assert rig.history.entries[-1] == "version"
+    assert rig.history.commands[-1] == "version"
 
 
 def test_alias_is_sent_as_its_command_and_stored_like_that(rig: Rig) -> None:
@@ -80,7 +84,7 @@ def test_alias_is_sent_as_its_command_and_stored_like_that(rig: Rig) -> None:
     rig.type("di enable 1")
     rig.press(Key.Key_Return)
     assert rig.sent == ["motor start", "digital_in set enable 1"]
-    assert rig.history.entries[-2:] == rig.sent
+    assert rig.history.commands[-2:] == rig.sent
 
 
 def test_ctrl_enter_sends_verbatim(rig: Rig) -> None:
@@ -103,13 +107,13 @@ def test_unsent_command_stays(rig: Rig) -> None:
     rig.online = False
     rig.type("version")
     assert rig.press(Key.Key_Return) == "version"
-    assert "version" not in rig.history.entries
+    assert "version" not in rig.history.commands
 
 
 def test_empty_line_can_be_sent_but_is_not_stored(rig: Rig) -> None:
     rig.press(Key.Key_Return)
     assert rig.sent == [""]
-    assert rig.history.entries[-1] == "four"
+    assert rig.history.commands[-1] == "four"
 
 
 # ---------------------------------------------------------------------- completion
@@ -227,14 +231,95 @@ def test_search_without_result_keeps_the_text_on_enter(rig: Rig) -> None:
     assert rig.sent == []
 
 
+def line_center(strip: HistoryStrip, row: int) -> QPoint:
+    height = strip.fontMetrics().lineSpacing()
+    return QPoint(12, round(strip.document().documentMargin()) + row * height + height // 2)
+
+
 def test_strip_shows_the_last_commands_and_loads_on_click(rig: Rig) -> None:
     strip = rig.panel.strip
-    assert [strip.item(i).text() for i in range(strip.count())] == ["> two", "> three", "> four"]
-    assert strip.viewport().rect().contains(strip.visualItemRect(strip.item(2))), "the newest is cut off"
-    center = strip.visualItemRect(strip.item(1)).center()
-    rig.qtbot.mouseClick(strip.viewport(), Qt.MouseButton.LeftButton, pos=center)
+    assert strip.shown == ["two", "three", "four"]
+    assert strip.verticalScrollBar().maximum() == 0, "the newest is cut off"
+    rig.qtbot.mouseClick(strip.viewport(), Qt.MouseButton.LeftButton, pos=line_center(strip, 1))
     assert rig.input.text() == "three"
     assert rig.sent == []
+    assert QApplication.focusWidget() is rig.input
+
+
+def test_a_click_below_the_entries_does_nothing(qtbot: QtBot) -> None:
+    rig = Rig(qtbot, ["only"])
+    rig.type("typed")
+    strip = rig.panel.strip
+    rig.qtbot.mouseClick(strip.viewport(), Qt.MouseButton.LeftButton, pos=line_center(strip, 2))
+    assert rig.input.text() == "typed"
+
+
+def test_history_can_be_selected_and_copied(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    strip, view = rig.panel.strip, rig.panel.strip.viewport()
+    rig.type("typed")
+    a, b = line_center(strip, 0), line_center(strip, 1)
+    rig.qtbot.mousePress(view, Qt.MouseButton.LeftButton, pos=QPoint(2, a.y()))
+    rig.qtbot.mouseMove(view, QPoint(300, b.y()))
+    rig.qtbot.mouseRelease(view, Qt.MouseButton.LeftButton, pos=QPoint(300, b.y()))
+    assert strip.textCursor().selectedText().split("\u2029") == ["two", "three"]
+    assert rig.input.text() == "typed", "selecting loads nothing"
+    copied: list[bool] = []
+    monkeypatch.setattr(strip, "copy", lambda: copied.append(True))
+    actions = {a.text(): a for a in strip.menu_for("two").actions()}
+    actions["Copy"].trigger()
+    assert copied == [True]
+
+
+def test_copying_without_selection_takes_the_clicked_command(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    texts: list[str] = []
+    clipboard = SimpleNamespace(setText=texts.append)
+    monkeypatch.setattr(command_panel, "QGuiApplication", SimpleNamespace(clipboard=lambda: clipboard))
+    {a.text(): a for a in rig.panel.strip.menu_for("two").actions()}["Copy"].trigger()
+    assert texts == ["two"]
+
+
+def test_a_repeated_command_is_shown_each_time(rig: Rig) -> None:
+    for _ in range(2):
+        rig.type("version")
+        rig.press(Key.Key_Return)
+    assert rig.panel.strip.shown == ["four", "version", "version"]
+
+
+def test_times_under_the_mouse_always_or_never(rig: Rig) -> None:
+    strip = rig.panel.strip
+    sent = datetime(2026, 12, 1, 14, 3, 11).astimezone()
+    today = datetime.now().astimezone().replace(hour=0, minute=0, second=5)
+    strip.show_entries([Entry("unknown"), Entry("same", sent), Entry("same", today)])
+    tips = [strip.tip_at(line_center(strip, row)) for row in range(3)]
+    assert tips == ["", "Sent 2026-12-01 14:03:11", f"Sent {today:%Y-%m-%d} 00:00:05"]
+    assert not strip._times.isVisible()
+    strip.set_times("always")
+    assert strip._times.isVisible()
+    assert [text for _, text in strip.time_rows()] == ["", "2026-12-01", "00:00:05"]
+    assert [area.center().y() for area, _ in strip.time_rows()] == pytest.approx(
+        [line_center(strip, row).y() for row in range(3)], abs=3
+    )
+    strip.selectAll()
+    assert strip.textCursor().selectedText() == "unknown\u2029same\u2029same", "times are not copied"
+    rig.qtbot.mouseClick(strip.viewport(), Qt.MouseButton.LeftButton, pos=line_center(strip, 1))
+    assert rig.input.text() == "same"
+    strip.set_times("off")
+    assert not strip._times.isVisible()
+    assert strip.tip_at(line_center(strip, 1)) == ""
+
+
+def test_the_history_can_not_be_edited(rig: Rig) -> None:
+    rig.panel.strip.setFocus()
+    rig.qtbot.keyClicks(rig.panel.strip, "x")
+    assert rig.panel.strip.shown == ["two", "three", "four"]
+
+
+def test_the_send_button_does_the_same_as_enter(rig: Rig) -> None:
+    rig.type("start")
+    rig.qtbot.mouseClick(rig.panel.send_button, Qt.MouseButton.LeftButton)
+    assert rig.sent == ["motor start"]
     assert QApplication.focusWidget() is rig.input
 
 

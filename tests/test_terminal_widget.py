@@ -44,6 +44,7 @@ class Rig:
         self.widget.show()
         qtbot.waitExposed(self.widget)
         self.width, self.height = self.widget._cell_width, self.widget._cell_height
+        self.left = self.widget._left
 
     def feed(self, data: bytes) -> None:
         self.parser.feed(data)
@@ -52,7 +53,8 @@ class Rig:
 
     def point(self, row: int, col: int, inside: bool = True) -> QPoint:
         return QPoint(
-            col * self.width + (self.width // 2 if inside else 1), row * self.height + self.height // 2
+            self.left + col * self.width + (self.width // 2 if inside else 1),
+            row * self.height + self.height // 2,
         )
 
     def drag(self, a: tuple[int, int], b: tuple[int, int]) -> None:
@@ -79,7 +81,8 @@ class Rig:
         image = self.widget.viewport().grab().toImage()
         ratio = image.devicePixelRatio()
         # The upper left corner of a cell is free of glyphs.
-        return image.pixelColor(int((col * self.width + 1) * ratio), int((row * self.height + 1) * ratio))
+        x, y = self.left + col * self.width + 1, row * self.height + 1
+        return image.pixelColor(int(x * ratio), int(y * ratio))
 
 
 @pytest.fixture
@@ -212,6 +215,7 @@ def test_view_moves_on_when_its_lines_are_dropped(qtbot: QtBot) -> None:
 
 
 def test_grid_size_does_not_depend_on_the_window(rig: Rig) -> None:
+    rig.widget.setMinimumHeight(0)
     for size in ((1200, 800), (100, 60), (900, 500)):
         rig.widget.resize(*size)
         rig.qtbot.wait(20)
@@ -232,3 +236,19 @@ def test_resize_screen_keeps_content_and_drops_the_selection(rig: Rig) -> None:
 def test_escape_goes_to_the_input(rig: Rig) -> None:
     with rig.qtbot.waitSignal(rig.widget.focus_input):
         rig.qtbot.keyClick(rig.widget, Qt.Key.Key_Escape)
+
+
+def test_the_grid_is_centred_in_a_wide_window_and_never_cut_off_on_the_left(rig: Rig) -> None:
+    rig.feed(b"hello")
+    for width in (900, 1200):
+        rig.widget.resize(width, 500)
+        rig.qtbot.wait(20)
+        view = rig.widget.viewport().width()
+        right = view - rig.widget._x(20)
+        assert abs(rig.widget._left - right) <= 1
+        rig.left = rig.widget._left
+        rig.drag((0, 0), (0, 5))
+        assert rig.copied() == "hello"
+    rig.widget.resize(100, 500)
+    rig.qtbot.waitUntil(lambda: rig.widget.horizontalScrollBar().maximum() > 0)
+    assert rig.widget._left == 0

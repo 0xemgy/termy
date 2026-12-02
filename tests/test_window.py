@@ -38,6 +38,7 @@ class Window:
         self.qtbot = qtbot
         self.window = MainWindow(project_path=project)
         qtbot.addWidget(self.window)
+        self.window.connection.select("tcp")
         self.window.connection.port.setValue(port)
         self.window.show()
         self.input = self.window.command_panel.input
@@ -126,7 +127,7 @@ def test_line_endings(window: Window, monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[str] = []
     monkeypatch.setattr(window.window.controller, "send", lambda text: bool(sent.append(text)) or True)
     for name in ("None", "CR", "LF", "CRLF"):
-        window.window.command_panel.line_ending.setCurrentText(name)
+        window.window.project.line_ending = name
         window.command(" x ")
     assert sent == [" x ", " x \r", " x \n", " x \r\n"]
 
@@ -154,7 +155,7 @@ def test_quick_add_history_and_connection_survive_a_restart(
     monkeypatch.setattr(connection_bar, "list_channels", lambda: [])
     first = Window(qtbot, demo_port)
     first.connect()
-    first.window.command_panel.line_ending.setCurrentText("LF")
+    first.window.project.line_ending = "LF"
     first.command("digital_in set enable 7")
     qtbot.waitUntil(lambda: "ok enable = 7" in first.text)
     qtbot.keyClick(first.input, Qt.Key.Key_D, Qt.KeyboardModifier.ControlModifier)
@@ -167,8 +168,8 @@ def test_quick_add_history_and_connection_survive_a_restart(
     second = MainWindow()
     qtbot.addWidget(second)
     assert [c.command for c in second.file.project.commands] == ["digital_in set enable 7"]
-    assert second.command_panel.input.history.entries == ["digital_in set enable 7"]
-    assert second.command_panel.line_ending.currentText() == "LF"
+    assert second.command_panel.input.history.commands == ["digital_in set enable 7"]
+    assert second.project.line_ending == "LF"
     assert second.connection.port.value() == demo_port
     second.close()
 
@@ -183,7 +184,7 @@ def test_project_settings_are_used(qtbot: QtBot, tmp_path: Path, monkeypatch: py
     window = MainWindow(project_path=path)
     qtbot.addWidget(window)
     assert (window._screen.cols, window._screen.rows) == (40, 10)
-    assert window.windowTitle().startswith("Bench")
+    assert window.windowTitle().startswith("bench.termy")
     assert [c.alias for c in window.command_panel.input.catalog()] == ["v"]
     window.close()
 
@@ -200,6 +201,7 @@ def test_bad_project_is_explained_and_not_connected(
     window = MainWindow(project_path=path)
     qtbot.addWidget(window)
     assert "bad.termy" in window.command_panel.feedback.text()
+    window.connection.select("tcp")
     window.connection.connect_button.click()
     assert "Correct the project file" in window.command_panel.feedback.text()
     assert window.controller.state is State.DISCONNECTED

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,7 @@ from termy.core import project as project_module
 from termy.core.commands import Catalog, Command, resolve
 from termy.core.completion import suggest
 from termy.core.files import home
-from termy.core.history import History
+from termy.core.history import Entry, History
 from termy.core.project import Project, ProjectError, ProjectFile, TcpConfig, load, to_data
 
 CATALOG = Catalog(
@@ -149,11 +150,31 @@ def test_navigation_starts_over_after_sending_or_editing() -> None:
     assert history.previous("") == "c"
 
 
-def test_empty_and_repeated_commands_are_not_stored() -> None:
+def test_every_sent_command_is_stored_but_no_empty_one() -> None:
     history = History()
     for command in ("a", "a", "", "  ", "b", "a"):
         history.add(command)
-    assert history.entries == ["a", "b", "a"]
+    assert history.commands == ["a", "a", "b", "a"]
+
+
+def test_repetitions_are_one_step_of_the_navigation() -> None:
+    history = History()
+    for command in ("a", "a", "b", "b", "b"):
+        history.add(command)
+    assert [history.previous("unfin"), history.previous("b"), history.previous("a")] == ["b", "a", None]
+    assert [history.next(), history.next(), history.next()] == ["b", "unfin", None]
+
+
+def test_times_are_stored_and_older_histories_have_none(tmp_path: Path) -> None:
+    path = tmp_path / "h.json"
+    path.write_text('["old", {"command": "odd", "time": 5}, {"time": "2026-12-02T10:00:00+00:00"}]')
+    history = History(path)
+    assert history.entries == [Entry("old"), Entry("odd")]
+    before = datetime.now().astimezone().replace(microsecond=0)
+    history.add("new")
+    old, odd, new = History(path).entries
+    assert (old, odd, new.command) == (Entry("old"), Entry("odd"), "new")
+    assert new.time is not None and before <= new.time <= datetime.now().astimezone()
 
 
 def test_search_is_newest_first_without_repetitions() -> None:
@@ -170,14 +191,14 @@ def test_history_is_persistent_and_limited(tmp_path: Path, monkeypatch: pytest.M
     history = History(path)
     for command in ("1", "2", "ä", "4"):
         history.add(command)
-    assert History(path).entries == ["2", "ä", "4"]
+    assert History(path).commands == ["2", "ä", "4"]
 
 
 @pytest.mark.parametrize("content", ["", "{", "{}", '["a", 5]'])
 def test_broken_history_file(tmp_path: Path, content: str) -> None:
     path = tmp_path / "h.json"
     path.write_text(content)
-    assert History(path).entries == (["a"] if "a" in content else [])
+    assert History(path).commands == (["a"] if "a" in content else [])
 
 
 # ---------------------------------------------------------------------- project
@@ -202,7 +223,7 @@ TCP: dict[str, Any] = {
 }
 FULL: dict[str, Any] = {
     "schema": "termy-project",
-    "version": 2,
+    "version": 3,
     "id": "p1",
     "name": "Motor ECU",
     "description": "Bench",
@@ -212,6 +233,7 @@ FULL: dict[str, Any] = {
     "can": CAN,
     "line_ending": "CR",
     "local_echo": True,
+    "snapshots": {"on_clear": False, "idle_ms": 250, "marker": "\\x1b[6n", "x": 1},
     "commands": [
         {"command": "motor start", "alias": "start", "category": "Motor", "shortcut": "F9"},
         {"command": "digital_in set <name> <value>"},
@@ -237,17 +259,17 @@ def test_everything_survives_loading_and_saving(tmp_path: Path) -> None:
 
 
 def test_missing_fields_get_defaults(tmp_path: Path) -> None:
-    file = load(write(tmp_path / "bench.termy", {"schema": "termy-project", "version": 2}))
+    file = load(write(tmp_path / "bench.termy", {"schema": "termy-project", "version": 3}))
     p = file.project
     assert file.problems == []
     assert (p.name, p.terminal.cols, p.terminal.rows) == ("bench", 80, 23)
-    assert (p.transport, p.line_ending, p.local_echo) == ("tcp", "CRLF", False)
+    assert (p.transport, p.can.bitrate, p.line_ending, p.local_echo) == ("can", 250_000, "CR", False)
 
 
 def test_invalid_values_are_named_and_the_original_is_backed_up(tmp_path: Path) -> None:
     bad = {
         "schema": "termy-project",
-        "version": 2,
+        "version": 3,
         "terminal": {"cols": "80", "rows": 0, "scrollback": True, "encoding": "klingon"},
         "commands": [{"alias": "x"}, 5, {"command": "a"}, {"command": "a"}],
         "line_ending": "LFCR",
@@ -288,7 +310,7 @@ def test_missing_file(tmp_path: Path) -> None:
 
 
 def test_newer_version_is_read_only(tmp_path: Path) -> None:
-    path = write(tmp_path / "a.termy", {**FULL, "version": 3})
+    path = write(tmp_path / "a.termy", {**FULL, "version": 4})
     file = load(path)
     assert file.read_only
     before = path.read_bytes()
@@ -353,7 +375,7 @@ def test_the_active_session_of_version_1_becomes_part_of_the_project(tmp_path: P
         "other sessions are there"
     )
     new = json.loads(path.read_text(encoding="utf-8"))
-    assert new["version"] == 2
+    assert new["version"] == 3
     assert "sessions" not in new and "default_session" not in new
     assert new["future"] == {"a": [1]}
     assert load(path).problems == []
@@ -370,9 +392,30 @@ def test_migration_of_odd_files_never_fails(tmp_path: Path, sessions: object) ->
     assert file.project.commands.by_command("motor start")
 
 
+@pytest.mark.parametrize(
+    ("data", "transport", "bitrate"),
+    [
+        ({}, "tcp", 500_000),
+        ({"transport": "can"}, "can", 500_000),
+        ({"can": {"tx_id": "0x1"}}, "tcp", 500_000),
+        ({"transport": "can", "can": {"bitrate": 125_000}}, "can", 125_000),
+    ],
+)
+def test_old_files_keep_the_old_defaults(
+    tmp_path: Path, data: dict[str, Any], transport: str, bitrate: int
+) -> None:
+    path = write(tmp_path / "a.termy", {"schema": "termy-project", "version": 2, **data})
+    file = load(path)
+    assert (file.project.transport, file.project.can.bitrate) == (transport, bitrate)
+    assert file.project.line_ending == "CRLF"
+    file.save()
+    again = load(path).project
+    assert (again.transport, again.can.bitrate) == (transport, bitrate)
+
+
 def test_migrations_run_one_after_the_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(project_module, "VERSION", 3)
-    monkeypatch.setitem(project_module.MIGRATIONS, 2, lambda d: {**d, "name": d["name"] + "!"})
+    monkeypatch.setattr(project_module, "VERSION", 4)
+    monkeypatch.setitem(project_module.MIGRATIONS, 3, lambda d: {**d, "name": d["name"] + "!"})
     file = load(write(tmp_path / "a.termy", OLD))
     assert (file.project.name, file.project.line_ending) == ("Motor ECU!", "CR")
 
@@ -402,7 +445,7 @@ def test_home(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_invalid_can_settings_are_named(tmp_path: Path) -> None:
     can = {"tx_id": "0x800", "rx_id": "xyz", "bitrate": 0, "device_id": -5, "rx_extended": 1}
-    data = {"schema": "termy-project", "version": 2, "can": can}
+    data = {"schema": "termy-project", "version": 3, "can": can}
     file = load(write(tmp_path / "a.termy", data))
     assert sorted(p.split(":")[0].rsplit(".", 1)[1] for p in file.problems) == [
         "bitrate",

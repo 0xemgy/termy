@@ -44,6 +44,7 @@ Statuses:
 | §6.2 example: `sta` suggests `stop` | Not suggested; `motor stop` doesn't contain `sta` | – |
 | §6.2 shortcuts for commands | A shortcut loads the command into the input; only Enter sends | – |
 | §13 colour palette | Text and background colour; the 16 ANSI colours are fixed | – |
+| §5.2 no duplicate consecutive commands | Every sent command is stored, with its time (user, 2026-12-02); Up and Down skip repetitions | – |
 | §12 sessions | None; a project is one device or connection | 018 |
 | §14.2 recording of dirty regions | Left out; the raw events already contain it | 010 |
 | §14.3 heuristic detection | Left out until a device needs it | 011 |
@@ -194,6 +195,7 @@ Conflicts inside the spec, and how they are resolved:
 **Decision**
 - Append-only JSON Lines, with bytes stored as latin-1 text. Snapshots are extra events.
 - Local clear, resize and echo are events too.
+- The start and the end of a pause store the complete state of screen and parser (added 2026-12-02).
 
 **Why**
 - Readable, searchable, crash-safe, and no binary format to maintain.
@@ -279,8 +281,8 @@ Conflicts inside the spec, and how they are resolved:
 **Status:** Accepted, 2026-12-02 (user request: like PCAN-Explorer and PCAN-View).
 
 **Decision**
-- A dockable panel shows bus state, error counters, frame counts, overruns, and the bus load with peak and the last
-  minute. The status bar shows a summary. Connecting is done in the tool bar, as for TCP, and only one of the two can be
+- The status bar shows bus state, error counters, frame counts, overruns, and the bus load with peak and the last minute
+  (first a dockable panel; moved at the user's request, 2026-12-02). Connecting is done in the tool bar, as for TCP, and only one of the two can be
   connected (user, 2026-12-02).
 - Bus-off is never left automatically. A notice appears, sending is refused, and "Reset bus" reopens the channel.
 - The load is computed, because PCAN-Basic does not report it. The bar changes colour at 70 % and 90 %.

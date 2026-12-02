@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import logging
 import math
 import threading
 import time
@@ -139,6 +140,9 @@ class CanLink:
     def __init__(self, channel: str, bitrate: int, tx_id: int, rx_id: int) -> None:
         import can  # only needed here
 
+        # Its time stamps are not used.
+        logging.getLogger("can.pcan").addFilter(lambda r: "uptime library" not in r.getMessage())
+
         self._can = can
         self._open = lambda: can.Bus(interface="pcan", channel=channel, bitrate=bitrate)
         self._tx_id, self._rx_id = tx_id, rx_id
@@ -211,7 +215,7 @@ def main() -> None:
     )
     parser.add_argument("port", nargs="?", type=int, default=2323)
     parser.add_argument("--can", metavar="CHANNEL")
-    parser.add_argument("--bitrate", type=int, default=500_000)
+    parser.add_argument("--bitrate", type=int, default=250_000)
     parser.add_argument("--tx-id", type=lambda s: int(s, 16), default=0x601)
     parser.add_argument("--rx-id", type=lambda s: int(s, 16), default=0x600)
     args = parser.parse_args()

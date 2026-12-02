@@ -84,6 +84,7 @@ class BusStats:
     load: float = 0.0  # 0 to 1
     peak: float = 0.0  # highest load since connecting or the last reset
     rx_frames: int = 0
+    rx_own: int = 0  # of these, data frames with the identifier given to `open`
     tx_frames: int = 0  # queued; PCAN-Basic doesn't tell whether they were acknowledged
     tx_errors: int | None = None  # error counters of the controller; None: no recent error frame
     rx_errors: int | None = None
@@ -172,14 +173,22 @@ class PcanChannel(QObject):
         self._stats = BusStats()
         self._sent_at: float | None = None  # oldest frame that may not be acknowledged
 
-    def open(self, channel: str, bitrate: int, device_id: int | None = None) -> None:
+    def open(
+        self,
+        channel: str,
+        bitrate: int,
+        device_id: int | None = None,
+        own: tuple[int, bool] | None = None,
+    ) -> None:
         """Returns at once; `opened` or `closed` follows.
 
         Channel names change when adapters are unplugged. With a device ID, the channel is never opened, or
-        reopened after a reset or a discard, on another adapter.
+        reopened after a reset or a discard, on another adapter. `own` is an identifier and whether it is
+        extended; its frames are counted in `BusStats.rx_own`.
         """
         if self._thread and self._thread.is_alive():
             raise RuntimeError("the channel is already open")
+        self._own = own
         self._stop.clear()
         self._reset.clear()
         self._thread = threading.Thread(
@@ -197,6 +206,13 @@ class PcanChannel(QObject):
     def reset(self) -> None:
         """Leave bus-off by reopening the channel; CAN_Reset is not enough. Discards frames not yet sent."""
         self._reset.set()
+
+    def reset_counters(self) -> None:
+        """Frames, overruns and peak load start again at zero. The bus is not touched."""
+        with self._lock:
+            self._stats = replace(self._stats, rx_frames=0, rx_own=0, tx_frames=0, overruns=0, peak=0.0)
+            stats = self._stats
+        self.stats.emit(stats)  # at bus-off, no tick would do it
 
     def send(self, msg: can.Message) -> str:
         """Queue a frame. Returns an error text, or "" if it was queued (not: received by anyone)."""
@@ -286,7 +302,12 @@ class PcanChannel(QObject):
             self._stop.wait(0.02)  # bus-off can raise again and again
         if frames:
             with self._lock:
-                self._stats = replace(self._stats, rx_frames=self._stats.rx_frames + len(frames))
+                own = sum(
+                    (f.arbitration_id, f.is_extended_id) == self._own and not f.is_remote_frame
+                    for f in frames
+                )
+                s = self._stats
+                self._stats = replace(s, rx_frames=s.rx_frames + len(frames), rx_own=s.rx_own + own)
                 for msg in frames:
                     self._add_load(msg)
             self.frames.emit(frames)

@@ -7,12 +7,12 @@ from PySide6.QtCore import QObject
 
 from termy.can.stream import CanStreamCodec
 from termy.core.project import CanConfig
-from termy.transport.base import RxChunk, State, Transport
+from termy.transport.base import CanFrame, RxChunk, State, Transport
 from termy.transport.pcan import PcanChannel
 
 
 class CanTransport(Transport):
-    """Uses the channel of the application, which also feeds the bus panel."""
+    """Uses the channel of the application, which also feeds the status bar."""
 
     def __init__(self, config: CanConfig, channel: PcanChannel, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -26,7 +26,8 @@ class CanTransport(Transport):
 
     def open(self) -> None:
         self._set_state(State.CONNECTING)
-        self._channel.open(self.config.channel, self.config.bitrate, self.config.device_id)
+        c = self.config
+        self._channel.open(c.channel, c.bitrate, c.device_id, (c.rx_id, c.rx_extended))
 
     def close(self) -> None:
         self._channel.close()
@@ -55,8 +56,10 @@ class CanTransport(Transport):
             self._set_state(State.DISCONNECTED)
 
     def _on_frames(self, frames: list[can.Message]) -> None:
-        if data := b"".join(map(self._codec.decode, frames)):
-            self.received.emit(RxChunk(data))
+        parts = [(frame, data) for frame in frames if (data := self._codec.decode(frame))]
+        if parts:
+            meta = tuple(CanFrame(f.arbitration_id, f.is_extended_id, f.timestamp, d) for f, d in parts)
+            self.received.emit(RxChunk(b"".join(d for _, d in parts), frames=meta))
 
     def _on_discarded(self) -> None:
         self.error.emit(

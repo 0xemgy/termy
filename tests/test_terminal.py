@@ -106,6 +106,7 @@ SCREENS = [
     ("SO and SI", b"\x1b)0\x0eq\x0fq", ["─q", "", "", ""]),
     ("RIS", FOUR + b"\x1b[2;3r\x1bcX", ["X", "", "", ""]),
     ("DECSTR", b"\x1b[?6h\x1b[2;3r\x1b[!p\x1b[4;1HX", ["", "", "", "X"]),
+    ("DECSTR forgets the saved cursor", b"\x1b[3;3H\x1b7\x1b[!p\x1b8X", ["X", "", "", ""]),
     ("DECALN", b"\x1b#8", ["EEEEEEEEEE"] * 4),
     ("tab stops", b"\x1b[3g\x1b[4G\x1bH\r\tX", ["   X", "", "", ""]),
     ("132 columns are refused", b"\x1b[?3hX", ["X", "", "", ""]),

@@ -1,6 +1,6 @@
 {
   "schema": "termy-project",
-  "version": 2,
+  "version": 3,
   "id": "5f0a6c1e-2c57-4b0c-9a0e-7a2f0c3b9d10",
   "name": "Demo",
   "description": "Matches tools/demo_device.py",
@@ -18,7 +18,15 @@
     "auto_reconnect": false,
     "rx_buffer": 65536
   },
-  "line_ending": "CRLF",
+  "can": {
+    "channel": "",
+    "bitrate": 250000,
+    "tx_id": "0x600",
+    "tx_extended": false,
+    "rx_id": "0x601",
+    "rx_extended": false
+  },
+  "line_ending": "CR",
   "commands": [
     {
       "command": "motor start",

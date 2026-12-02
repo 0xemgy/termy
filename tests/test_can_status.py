@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QPushButton
+from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QEnterEvent
+from PySide6.QtWidgets import QApplication, QPushButton
 from pytestqt.qtbot import QtBot
 
+from termy.core.project import load
 from termy.transport import pcan
 from termy.transport.pcan import ChannelInfo, PcanChannel
 from termy.ui import connection_bar
@@ -19,7 +23,7 @@ class Window:
         self.devices: list[FakeDevice] = []
         self.channel = PcanChannel(self._open)
         self.window = MainWindow(self.channel)
-        self.panel = self.window.can_panel
+        self.panel = self.window.can_status
         self.bar = self.window.connection
         self.bar.select(connection_bar.CAN)
         self.qtbot = qtbot
@@ -33,6 +37,11 @@ class Window:
 
     def click(self, button: QPushButton) -> None:
         self.qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+
+    def hover(self) -> None:
+        """Move the mouse over the bus in the status bar."""
+        self.panel.enterEvent(QEnterEvent(QPointF(1, 1), QPointF(1, 1), QPointF(1, 1)))
+        self.qtbot.waitUntil(self.panel.details.isVisible)
 
     def connect(self) -> FakeDevice:
         with self.qtbot.waitSignal(self.channel.opened):
@@ -52,27 +61,43 @@ def test_without_adapter_connecting_is_disabled(qtbot: QtBot, monkeypatch: pytes
 def test_channels_in_use_are_marked(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
     w = Window(qtbot, monkeypatch, [ADAPTER, USED])
     assert w.bar.channels.itemText(1).endswith("(in use)")
+    assert w.bar.channels.itemText(0) == "PCAN_USBBUS1"
+    assert "device ID 1" in w.bar.channels.toolTip()
+
+
+def test_connecting_is_possible_in_a_narrow_window(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = Window(qtbot, monkeypatch, [ADAPTER])
+    w.window.setMinimumWidth(0)
+    w.window.resize(400, 500)
+    qtbot.wait(50)
+    assert w.bar.connect_button.isVisible()
+    assert w.bar.connect_button.geometry().right() < w.bar.width()
 
 
 def test_bus_off_is_shown_and_reset_by_the_user(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
     w = Window(qtbot, monkeypatch, [ADAPTER])
-    assert not w.panel.reset_button.isEnabled()
     device = w.connect()
-    assert w.opened == ("PCAN_USBBUS1", 500_000, 1)
+    assert w.opened == ("PCAN_USBBUS1", 250_000, 1)
     device.incoming.put(frame(b"12345678"))
-    qtbot.waitUntil(lambda: w.panel.values["Received"].text() == "1")
-    assert not w.panel.banner.isVisible()
+    qtbot.waitUntil(lambda: "all RX: 1" in w.panel.counters.text())
+    feedback = w.window.command_panel.feedback
+    assert not feedback.isVisible()
 
     device.code = 0x10
-    qtbot.waitUntil(w.panel.banner.isVisible)
+    qtbot.waitUntil(feedback.isVisible)
+    assert "press Reset bus" in feedback.text()
     assert "Bus off" in w.panel.state_label.text()
+    assert "hover to reset" in w.panel.state_label.text()
     assert len(w.devices) == 1
+    w.hover()
+    assert w.panel.details.help.isVisible()
+    assert len(w.devices) == 1, "hovering alone resets nothing"
 
     with qtbot.waitSignal(w.channel.was_reset):
-        w.click(w.panel.reset_button)
-    qtbot.waitUntil(lambda: not w.panel.banner.isVisible())
+        w.click(w.panel.details.reset_button)
+    qtbot.waitUntil(lambda: "OK" in w.panel.state_label.text())
     assert len(w.devices) == 2
-    assert "OK" in w.panel.state_label.text()
+    assert not w.panel.details.help.isVisible()
 
 
 def test_disconnect_and_connect_again(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -81,7 +106,7 @@ def test_disconnect_and_connect_again(qtbot: QtBot, monkeypatch: pytest.MonkeyPa
     w.click(w.bar.connect_button)
     qtbot.waitUntil(lambda: w.bar.connect_button.text() == "Connect")
     assert w.devices[0].closed
-    qtbot.waitUntil(lambda: w.panel.values["Received"].text() == "–")
+    qtbot.waitUntil(lambda: not w.panel.counters.isVisible())
     w.connect()
     assert len(w.devices) == 2
 
@@ -131,7 +156,7 @@ def test_the_transport_can_not_be_changed_while_connected(
     assert not w.bar.transport.isEnabled()
     assert not w.bar.channels.isEnabled()
     assert not w.bar.host.isEnabled()
-    assert "CAN: connected to PCAN_USBBUS1, 500 kbit/s" in w.window._connection_summary.text()
+    assert "CAN: connected to PCAN_USBBUS1, 250 kbit/s" in w.window._connection_summary.text()
     w.click(w.bar.connect_button)
     qtbot.waitUntil(w.bar.transport.isEnabled)
     assert "Not connected" in w.window._connection_summary.text()
@@ -151,15 +176,15 @@ def test_failure_to_open_is_explained(qtbot: QtBot, monkeypatch: pytest.MonkeyPa
 
 def test_commands_and_output_over_can(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
     w = Window(qtbot, monkeypatch, [ADAPTER])
-    w.bar.tx_id.setText("18DA10F1")
+    w.bar.tx_id.setEditText("18DA10F1")
     w.bar.tx_extended.setChecked(True)
-    w.bar.rx_id.setText("0x7FF")
+    w.bar.rx_id.setEditText("0x7FF")
     device = w.connect()
     line = w.window.command_panel.input
     line.setText("motor start")
     qtbot.keyClick(line, Qt.Key.Key_Return)
     assert line.text() == ""
-    assert [bytes(m.data) for m in device.sent] == [b"motor st", b"art\r\n"]
+    assert [bytes(m.data) for m in device.sent] == [b"motor st", b"art\r"]
     assert {(m.arbitration_id, m.is_extended_id) for m in device.sent} == {(0x18DA10F1, True)}
     for part in (b"\x1b[2", b";3Hhe", b"llo"):
         device.incoming.put(frame(part, 0x7FF))
@@ -170,7 +195,7 @@ def test_commands_and_output_over_can(qtbot: QtBot, monkeypatch: pytest.MonkeyPa
 def test_bus_off_keeps_the_command(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
     w = Window(qtbot, monkeypatch, [ADAPTER])
     w.connect().code = 0x10
-    qtbot.waitUntil(w.panel.banner.isVisible)
+    qtbot.waitUntil(lambda: "Bus off" in w.panel.state_label.text())
     line = w.window.command_panel.input
     line.setText("motor start")
     qtbot.keyClick(line, Qt.Key.Key_Return)
@@ -185,7 +210,7 @@ def test_invalid_identifiers_are_explained(
     qtbot: QtBot, monkeypatch: pytest.MonkeyPatch, text: str, extended: bool
 ) -> None:
     w = Window(qtbot, monkeypatch, [ADAPTER])
-    w.bar.tx_id.setText(text)
+    w.bar.tx_id.setEditText(text)
     w.bar.tx_extended.setChecked(extended)
     w.click(w.bar.connect_button)
     assert "TX identifier" in w.window.command_panel.feedback.text()
@@ -262,3 +287,152 @@ def test_the_transport_is_remembered(qtbot: QtBot, monkeypatch: pytest.MonkeyPat
     again = MainWindow(PcanChannel(w._open))
     qtbot.addWidget(again)
     assert again.connection.kind == connection_bar.CAN
+
+
+def test_the_bus_is_only_shown_for_can(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = Window(qtbot, monkeypatch, [ADAPTER])
+    assert w.panel.isVisible()
+    assert not w.panel.counters.isVisible()
+    w.connect()
+    assert w.panel.counters.isVisible()
+    w.click(w.bar.connect_button)
+    qtbot.waitUntil(lambda: not w.panel.counters.isVisible())
+    w.bar.select(connection_bar.TCP)
+    qtbot.waitUntil(lambda: not w.panel.isVisible())
+
+
+def test_frames_of_the_configured_identifiers_are_counted_and_can_be_reset(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = Window(qtbot, monkeypatch, [ADAPTER])
+    device = w.connect()
+    w.window.command_panel.input.setText("motor start")
+    qtbot.keyClick(w.window.command_panel.input, Qt.Key.Key_Return)
+    for can_id in (0x601, 0x123, 0x601):
+        device.incoming.put(frame(b"1", can_id))
+    qtbot.waitUntil(lambda: w.panel.counters.text() == "RX 0x601: 2  TX 0x600: 2  all RX: 3")
+    w.hover()
+    assert "2 received, all identifiers 3" in w.panel.details.text.text()
+    w.click(w.panel.details.counters_button)
+    qtbot.waitUntil(lambda: w.panel.counters.text() == "RX 0x601: 0  TX 0x600: 0  all RX: 0")
+    device.incoming.put(frame(b"1", 0x601))
+    qtbot.waitUntil(lambda: w.panel.counters.text() == "RX 0x601: 1  TX 0x600: 0  all RX: 1")
+    assert len(w.devices) == 1, "the bus is not reset"
+
+
+def test_the_details_go_away_and_never_take_the_focus(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = Window(qtbot, monkeypatch, [ADAPTER])
+    details = w.panel.details
+    w.panel.enterEvent(QEnterEvent(QPointF(1, 1), QPointF(1, 1), QPointF(1, 1)))
+    qtbot.wait(300)
+    assert not details.isVisible(), "nothing to show without connection"
+    w.connect()
+    focus = QApplication.focusWidget()
+    w.hover()
+    assert QApplication.focusWidget() is focus
+    w.panel.leaveEvent(QEvent(QEvent.Type.Leave))
+    details.enterEvent(QEnterEvent(QPointF(1, 1), QPointF(1, 1), QPointF(1, 1)))
+    qtbot.wait(600)
+    assert details.isVisible(), "the mouse is in the popup"
+    details.leaveEvent(QEvent(QEvent.Type.Leave))
+    qtbot.waitUntil(lambda: not details.isVisible())
+    w.hover()
+    w.click(w.bar.connect_button)
+    qtbot.waitUntil(lambda: not details.isVisible())
+
+
+def test_the_bus_replaces_the_hints(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = Window(qtbot, monkeypatch, [ADAPTER])
+    assert w.window._hint.isVisible()
+    w.connect()
+    qtbot.waitUntil(lambda: not w.window._hint.isVisible())
+    w.click(w.bar.connect_button)
+    qtbot.waitUntil(w.window._hint.isVisible)
+
+
+# ---------------------------------------------------------------------- identifiers
+
+
+@pytest.mark.parametrize(
+    ("typed", "extended", "shown", "valid"),
+    [
+        ("600", False, "0x600", True),
+        ("0x7ff", False, "0x7FF", True),
+        ("800", False, "0x800", False),
+        ("18da10f1", True, "0x18DA10F1", True),
+        ("xyz", False, "xyz", False),
+    ],
+)
+def test_identifiers_show_how_they_are_understood(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch, typed: str, extended: bool, shown: str, valid: bool
+) -> None:
+    w = Window(qtbot, monkeypatch, [ADAPTER])
+    w.bar.tx_extended.setChecked(extended)
+    edit = w.bar.tx_id.lineEdit()
+    assert edit is not None
+    edit.setText(typed)
+    edit.editingFinished.emit()
+    assert edit.text() == shown
+    assert ("color" in edit.styleSheet()) is not valid
+    assert "0x600" in w.bar.tx_id.toolTip()
+
+
+def test_used_identifiers_are_offered_again(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = Window(qtbot, monkeypatch, [ADAPTER])
+    for text, extended in (("0x18DA10F1", True), ("0x123", False)):
+        w.bar.tx_id.setEditText(text)
+        w.bar.tx_extended.setChecked(extended)
+        w.connect()
+        w.click(w.bar.connect_button)
+        qtbot.waitUntil(lambda: w.bar.connect_button.text() == "Connect")
+    again = MainWindow(PcanChannel(w._open))
+    qtbot.addWidget(again)
+    box = again.connection.tx_id
+    assert [box.itemText(i) for i in range(box.count())] == ["0x123", "0x18DA10F1 ext"]
+    assert box.currentText() == "0x123"
+    box.activated.emit(1)
+    assert (box.currentText(), again.connection.tx_extended.isChecked()) == ("0x18DA10F1", True)
+    again.close()
+
+
+def test_settings_belong_to_the_project_without_connecting(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    w = Window(qtbot, monkeypatch, [ADAPTER, USED])
+    first = tmp_path / "first.termy"
+    w.window.save_as(first)
+    w.bar.tx_id.setEditText("18DA10F1")
+    w.bar.tx_extended.setChecked(True)
+    w.bar.rx_id.setEditText("7A1")
+    w.bar.bitrates.setCurrentIndex(w.bar.bitrates.findData(125_000))
+    w.bar.channels.setCurrentIndex(1)
+    w.window.save_project()
+    w.window.new_project(tmp_path / "second.termy")
+    assert (w.bar.tx_id.currentText(), w.bar.tx_extended.isChecked()) == ("0x600", False)
+    assert w.bar.bitrates.currentData() == 250_000
+    w.window.open_project(first)
+    assert (w.bar.tx_id.currentText(), w.bar.tx_extended.isChecked()) == ("0x18DA10F1", True)
+    assert w.bar.rx_id.currentText() == "0x7A1"
+    assert w.bar.bitrates.currentData() == 125_000
+    assert w.bar.channels.currentData() == "PCAN_USBBUS2"
+    assert w.bar.kind == connection_bar.CAN
+
+
+@pytest.mark.parametrize("leave", ["open", "close"])
+def test_unsaved_settings_are_not_lost(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, leave: str
+) -> None:
+    w = Window(qtbot, monkeypatch, [ADAPTER])
+    w.window.save_as(tmp_path / "first.termy")
+    w.bar.rx_id.setEditText("7A1")
+    w.bar.tx_id.setEditText("nonsense")
+    w.bar.bitrates.setCurrentIndex(w.bar.bitrates.findData(125_000))
+    w.bar.select(connection_bar.TCP)
+    w.bar.host.setText("ecu")
+    if leave == "open":
+        w.window.new_project(tmp_path / "second.termy")
+    else:
+        w.window.close()
+    project = load(tmp_path / "first.termy").project
+    assert (project.transport, project.tcp.host) == ("tcp", "ecu")
+    assert (project.can.tx_id, project.can.rx_id) == (0x600, 0x601), "invalid input is not stored"

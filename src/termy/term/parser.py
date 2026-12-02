@@ -9,7 +9,7 @@ from __future__ import annotations
 import codecs
 import re
 from enum import Enum, auto
-from typing import Protocol
+from typing import Any, Protocol
 
 _TEXT = re.compile(rb"[\x20-\x7e\x80-\xff]+")
 # A complete sequence in one chunk. Only an optimisation: it accepts a subset of what the state machine does.
@@ -76,6 +76,24 @@ class Parser:
             elif data[i] != _DEL:
                 self._handler.control(data[i])
             i += 1
+
+    def dump(self) -> dict[str, Any]:
+        """The state in the middle of a sequence or character as plain data."""
+        pending, flag = self._decoder.getstate()
+        return {
+            "state": self._state.name,
+            "buffer": self._buffer.hex(),
+            "length": self._length,
+            "decoder": [pending.hex(), flag],
+        }
+
+    def load(self, data: dict[str, Any]) -> None:
+        """Raises KeyError, TypeError or ValueError if the data makes no sense."""
+        pending, flag = data["decoder"]
+        self._decoder.setstate((bytes.fromhex(pending), int(flag)))
+        self._state = _State[data["state"]]
+        self._buffer = bytearray.fromhex(data["buffer"])
+        self._length = int(data["length"])
 
     def _flush_text(self) -> None:
         """A control character ends an incomplete multi-byte character."""

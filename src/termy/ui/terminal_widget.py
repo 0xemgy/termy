@@ -24,9 +24,9 @@ from termy.term.selection import Position, Selection, Unit
 from termy.ui.fonts import monospaced
 
 FRAME_MS = 16
+_OTHER_HEIGHT = 320  # pixels for title bar, menus, tool bars, command line and status bar
 _FOREGROUND, _BACKGROUND = QColor("#d4d4d4"), QColor("#1e1e1e")
 _SELECTION_FG, _SELECTION_BG = QColor("#ffffff"), QColor("#264f78")
-_OUTSIDE = QColor("#2d2d2d")  # around the grid, so that its edges are visible
 _ANSI = [
     "#000000",
     "#cd3131",
@@ -59,6 +59,9 @@ _PALETTE = _palette()
 
 class TerminalWidget(QAbstractScrollArea):
     focus_input = Signal()  # the user wants to type
+    cleared = Signal()  # by the user
+    resized = Signal(int, int)  # columns and rows, by the user
+    hovered = Signal(int, int)  # row and column under the mouse from 1; 0, 0: none
 
     def __init__(self, screen: Screen, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -69,6 +72,7 @@ class TerminalWidget(QAbstractScrollArea):
         self._painted_scrolled = screen.scrolled
         self._fg, self._bg = _FOREGROUND, _BACKGROUND
         self._cursor_style = "block"
+        self._show_cursor = True
         self._clicks = 0
         self._click_position = QPoint()
         self._click_time = QTimer(self, singleShot=True, interval=QApplication.doubleClickInterval())
@@ -77,6 +81,7 @@ class TerminalWidget(QAbstractScrollArea):
         self._dragging = False
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
+        self.viewport().setMouseTracking(True)
         self.setFrameShape(QAbstractScrollArea.Shape.NoFrame)
         self.verticalScrollBar().valueChanged.connect(self._on_vertical_scroll)
         self.horizontalScrollBar().valueChanged.connect(lambda: self.viewport().update())
@@ -99,16 +104,29 @@ class TerminalWidget(QAbstractScrollArea):
                 spacing = self._cell_width - QFontMetricsF(f).horizontalAdvance("M")
                 f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, spacing)
                 self._fonts[bold, italic] = f
+        self._fit()
         self._update_scrollbars()
         self.viewport().update()
+
+    def _fit(self) -> None:
+        """Ask for enough room for all rows, as far as the screen of the PC allows it."""
+        wanted = self.model.rows * self._cell_height
+        screen = self.screen()
+        available = screen.availableGeometry().height() - _OTHER_HEIGHT if screen else wanted
+        self.setMinimumHeight(max(3 * self._cell_height, min(wanted, available)))
 
     def set_colors(self, foreground: str, background: str) -> None:
         self._fg, self._bg = QColor(foreground), QColor(background)
         self.viewport().update()
 
     def set_cursor_style(self, style: str) -> None:
-        """block, underline, bar or hidden"""
+        """block, underline or bar"""
         self._cursor_style = style
+        self.viewport().update()
+
+    def set_cursor_shown(self, shown: bool) -> None:
+        """Off: the cursor is never shown. On: as the device wants it."""
+        self._show_cursor = shown
         self.viewport().update()
 
     def schedule_update(self) -> None:
@@ -116,7 +134,15 @@ class TerminalWidget(QAbstractScrollArea):
         if not self._frame.isActive():
             self._frame.start()
 
+    def set_model(self, screen: Screen) -> None:
+        """Show another screen, e.g. that of a playback."""
+        self.model = screen
+        self.selection = Selection(screen)
+        self._following = True
+        self._show_changes(everything=True)
+
     def clear_terminal(self) -> None:
+        self.cleared.emit()
         self.selection.clear()
         self.model.clear()
         self._following = True
@@ -135,8 +161,10 @@ class TerminalWidget(QAbstractScrollArea):
         self.viewport().update()
 
     def resize_screen(self, cols: int, rows: int) -> None:
+        self.resized.emit(cols, rows)
         self.selection.clear()
         self.model.resize(cols, rows)
+        self._fit()
         self._show_changes(everything=True)
 
     def sizeHint(self) -> QSize:
@@ -173,6 +201,7 @@ class TerminalWidget(QAbstractScrollArea):
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         self._update_scrollbars()
+        self.viewport().update()  # the grid may have moved
 
     # ------------------------------------------------------------------ painting
 
@@ -195,13 +224,18 @@ class TerminalWidget(QAbstractScrollArea):
         y = (number - self._top) * self._cell_height
         return QRect(0, y, self.viewport().width(), self._cell_height)
 
+    @property
+    def _left(self) -> int:
+        """The grid is centred in a wider window."""
+        return max(0, (self.viewport().width() - self.model.cols * self._cell_width) // 2)
+
     def _x(self, column: int) -> int:
-        return (column - self.horizontalScrollBar().value()) * self._cell_width
+        return self._left + (column - self.horizontalScrollBar().value()) * self._cell_width
 
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self.viewport())
         region = event.region()
-        painter.fillRect(event.rect(), _OUTSIDE)
+        painter.fillRect(event.rect(), self._bg)
         s = self.model
         for number in range(self._top, self._top + self._shown_rows):
             if s.first_line <= number < s.end_line and region.intersects(self._row_rect(number)):
@@ -213,7 +247,7 @@ class TerminalWidget(QAbstractScrollArea):
         default_bg = self._fg if s.reverse_screen else self._bg
         painter.fillRect(self._x(0), y, s.cols * self._cell_width, self._cell_height, default_bg)
         selected = self.selection.columns(number) or (0, 0)
-        here = s.cursor_visible and number == s.scrolled + s.y and self._cursor_style != "hidden"
+        here = s.cursor_visible and number == s.scrolled + s.y and self._show_cursor
         cursor = s.x if here else -1
         block = self._cursor_style == "block"
         count = min(len(line.chars), s.cols)
@@ -273,7 +307,7 @@ class TerminalWidget(QAbstractScrollArea):
     def _position(self, point: QPoint, rounded: bool) -> Position:
         """Position under a point. Rounded: the nearest gap between characters."""
         offset = self._cell_width // 2 if rounded else 0
-        column = (point.x() + offset) // self._cell_width + self.horizontalScrollBar().value()
+        column = (point.x() - self._left + offset) // self._cell_width + self.horizontalScrollBar().value()
         row = max(0, min(point.y() // self._cell_height, self._shown_rows - 1))
         return self._top + row, max(0, min(column, self.model.cols))
 
@@ -296,7 +330,20 @@ class TerminalWidget(QAbstractScrollArea):
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         self.mousePressEvent(event)  # Qt reports the second press only here
 
+    def viewportEvent(self, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.Leave:
+            self.hovered.emit(0, 0)
+        return super().viewportEvent(event)
+
+    def _emit_hovered(self, point: QPoint) -> None:
+        number, column = self._position(point, rounded=False)
+        inside = point.y() < self._shown_rows * self._cell_height and point.x() >= self._left
+        inside = inside and column < self.model.cols
+        row = number - self.model.scrolled + 1
+        self.hovered.emit(*((row, column + 1) if inside and row > 0 else (0, 0)))
+
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        self._emit_hovered(event.position().toPoint())
         if self._dragging:
             point = event.position().toPoint()
             bar = self.verticalScrollBar()

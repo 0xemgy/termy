@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from termy.core.project import LINE_ENDINGS, Project
+from termy.core.refresh import parse_marker
 from termy.ui.settings import CURSORS, Appearance
 
 ENCODINGS = ("utf-8", "latin-1", "cp437", "ascii")
@@ -40,14 +41,23 @@ class _Dialog(QDialog):
         self.error.setWordWrap(True)
         self.error.hide()
         self.buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+            | QDialogButtonBox.StandardButton.RestoreDefaults
         )
+        self.defaults_button = self.buttons.button(QDialogButtonBox.StandardButton.RestoreDefaults)
+        self.defaults_button.setText("Restore Defaults")
+        self.defaults_button.clicked.connect(lambda: self.restore_defaults())
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
 
     def finish(self) -> None:
         self.body.addWidget(self.error)
         self.body.addWidget(self.buttons)
+
+    def restore_defaults(self) -> None:
+        """Only the fields change; OK takes them over."""
+        raise NotImplementedError
 
     def show_error(self, text: str) -> None:
         self.error.setText(f"⚠ {text}")
@@ -100,14 +110,51 @@ class ProjectDialog(_Dialog):
         tcp_form.addRow("Reconnect", self.auto_reconnect)
         tcp_form.addRow("Receive buffer", self.rx_buffer)
 
+        snapshots = QGroupBox("Snapshots in recordings")
+        snapshot_form = QFormLayout(snapshots)
+        self.on_clear = QCheckBox("Before the device clears the screen")
+        self.on_clear.setChecked(project.snapshots.on_clear)
+        self.idle = QSpinBox(
+            minimum=0, maximum=3_600_000, value=project.snapshots.idle_ms, suffix=" ms", singleStep=100
+        )
+        self.idle.setSpecialValueText("off")
+        self.marker = QLineEdit(project.snapshots.marker)
+        self.marker.setPlaceholderText(r"none, e.g. \x1b[6n")
+        self.marker.setToolTip(r"Sequence after which the screen is complete. ESC is \x1b.")
+        snapshot_form.addRow("Clear", self.on_clear)
+        snapshot_form.addRow("Without data for", self.idle)
+        snapshot_form.addRow("Marker", self.marker)
+
         self.body.addLayout(form)
         self.body.addWidget(terminal)
         self.body.addWidget(tcp)
+        self.body.addWidget(snapshots)
         self.finish()
+
+    def restore_defaults(self) -> None:
+        """Name and description stay."""
+        default = Project("")
+        self.line_ending.setCurrentText(default.line_ending)
+        self.local_echo.setChecked(default.local_echo)
+        self.cols.setValue(default.terminal.cols)
+        self.rows.setValue(default.terminal.rows)
+        self.scrollback.setValue(default.terminal.scrollback)
+        self.encoding.setCurrentText(default.terminal.encoding)
+        self.timeout.setValue(default.tcp.timeout_ms)
+        self.auto_reconnect.setChecked(default.tcp.auto_reconnect)
+        self.rx_buffer.setValue(default.tcp.rx_buffer)
+        self.on_clear.setChecked(default.snapshots.on_clear)
+        self.idle.setValue(default.snapshots.idle_ms)
+        self.marker.setText(default.snapshots.marker)
 
     def accept(self) -> None:
         if not self.name.text().strip():
             self.show_error("The project needs a name.")
+            return
+        try:
+            parse_marker(self.marker.text())
+        except ValueError as e:
+            self.show_error(str(e))
             return
         super().accept()
 
@@ -128,6 +175,12 @@ class ProjectDialog(_Dialog):
             timeout_ms=self.timeout.value(),
             auto_reconnect=self.auto_reconnect.isChecked(),
             rx_buffer=self.rx_buffer.value(),
+        )
+        project.snapshots = replace(
+            project.snapshots,
+            on_clear=self.on_clear.isChecked(),
+            idle_ms=self.idle.value(),
+            marker=self.marker.text(),
         )
 
 
@@ -160,14 +213,13 @@ class SettingsDialog(_Dialog):
         )
         self.font_family = QFontComboBox()
         self.font_family.setFontFilters(QFontComboBox.FontFilter.MonospacedFonts)
-        self.font_family.setCurrentFont(QFont(appearance.font_family or self._default_family))
-        self.font_size = QSpinBox(minimum=4, maximum=72, value=appearance.font_size, suffix=" pt")
+        self.font_size = QSpinBox(minimum=4, maximum=72, suffix=" pt")
         self.foreground = _ColorButton(appearance.foreground)
         self.background = _ColorButton(appearance.background)
         self.cursor_style = QComboBox()
         self.cursor_style.addItems([c.capitalize() for c in CURSORS])
-        self.cursor_style.setCurrentIndex(CURSORS.index(appearance.cursor))
-        self.history_rows = QSpinBox(minimum=1, maximum=20, value=appearance.history_rows)
+        self.history_rows = QSpinBox(minimum=1, maximum=20)
+        self._show(appearance)
         form.addRow("Font", self.font_family)
         form.addRow("Font size", self.font_size)
         form.addRow("Text", self.foreground)
@@ -177,10 +229,24 @@ class SettingsDialog(_Dialog):
         self.body.addLayout(form)
         self.finish()
 
+    def _show(self, appearance: Appearance) -> None:
+        self._rest = appearance  # what the View menu sets
+        self.font_family.setCurrentFont(QFont(appearance.font_family or self._default_family))
+        self.font_size.setValue(appearance.font_size)
+        self.foreground.set_color(appearance.foreground)
+        self.background.set_color(appearance.background)
+        self.cursor_style.setCurrentIndex(CURSORS.index(appearance.cursor))
+        self.history_rows.setValue(appearance.history_rows)
+
+    def restore_defaults(self) -> None:
+        """Also what the View menu sets."""
+        self._show(Appearance())
+
     @property
     def appearance(self) -> Appearance:
         family = self.font_family.currentFont().family()
-        return Appearance(
+        return replace(
+            self._rest,
             font_family="" if family == self._default_family else family,
             font_size=self.font_size.value(),
             foreground=self.foreground.color,

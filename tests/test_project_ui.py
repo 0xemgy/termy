@@ -6,12 +6,20 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor
 from pytestqt.qtbot import QtBot
 
 from termy.core.commands import Catalog, Command
-from termy.core.project import Project, ProjectFile, TcpConfig, TerminalConfig, load
+from termy.core.project import (
+    Project,
+    ProjectFile,
+    SnapshotConfig,
+    TcpConfig,
+    TerminalConfig,
+    load,
+)
+from termy.term.parser import Parser
 from termy.term.screen import Screen
 from termy.transport.base import State, Transport
 from termy.ui import connection_bar
@@ -66,7 +74,7 @@ def test_local_echo(window: MainWindow) -> None:
     transport = Loopback()
     window.controller.connect_to(transport)
     window._on_submitted("motor start")
-    assert transport.sent == b"motor start\r\n"
+    assert transport.sent == b"motor start\r"
     assert window._screen.text[0].strip() == "motor start"
     assert (window._screen.x, window._screen.y) == (0, 1)
 
@@ -126,7 +134,7 @@ def test_save_as_makes_a_project_of_its_own(window: MainWindow, tmp_path: Path) 
     assert [c.command for c in copied.commands] == ["only in the copy"]
     assert [c.command for c in original.commands] == ["motor start"]
     assert copied.id != original.id == first
-    assert window.command_panel.input.history.entries == []
+    assert window.command_panel.input.history.commands == []
     (tmp_path / "file").write_text("")
     window.save_as(tmp_path / "file" / "x.termy")
     assert window.file.path == tmp_path / "copy.termy"
@@ -137,14 +145,14 @@ def test_switching_changes_everything(window: MainWindow, tmp_path: Path) -> Non
     ProjectFile(tmp_path / "other.termy", other).save()
     window.command_panel.input.history.add("only in bench")
     window.open_project(tmp_path / "other.termy")
-    assert "Other" in window.windowTitle()
+    assert window.windowTitle().startswith("other.termy")
     assert (window._screen.cols, window._screen.rows, window._screen.scrollback.maxlen) == (40, 10, 5)
-    assert window.command_panel.line_ending.currentText() == "LF"
+    assert window.project.line_ending == "LF"
     assert (window.connection.host.text(), window.connection.port.value()) == ("ecu", 7)
-    assert window.command_panel.input.history.entries == []
+    assert window.command_panel.input.history.commands == []
     window.open_project(tmp_path / "bench.termy")
     assert (window._screen.cols, window._screen.rows) == (80, 23)
-    assert window.command_panel.input.history.entries == ["only in bench"]
+    assert window.command_panel.input.history.commands == ["only in bench"]
 
 
 def test_the_last_project_is_opened_again(window: MainWindow, qtbot: QtBot, tmp_path: Path) -> None:
@@ -305,7 +313,7 @@ def test_browser_loads_into_the_input(window: MainWindow) -> None:
 
 
 def test_settings_survive_and_reject_nonsense(termy_home: Path) -> None:
-    changed = Appearance("Consolas", 14, "#00ff00", "#000000", "bar", 6)
+    changed = Appearance("Consolas", 14, "#00ff00", "#000000", "bar", 0, "always", "off", 6)
     settings = Settings()
     settings.appearance = changed
     del settings
@@ -313,7 +321,8 @@ def test_settings_survive_and_reject_nonsense(termy_home: Path) -> None:
     ini = termy_home / "termy.ini"
     assert ini.exists()
     ini.write_text(
-        "[appearance]\nfont_size=abc\nforeground=nocolor\ncursor=laser\nhistory_rows=999\n", encoding="utf-8"
+        "[appearance]\nfont_size=abc\nforeground=nocolor\ncursor=laser\nposition=x\ntimes=x\nhistory_rows=999\n",
+        encoding="utf-8",
     )
     assert Settings().appearance == Appearance()
 
@@ -337,18 +346,19 @@ def test_appearance_is_applied(window: MainWindow) -> None:
     for command in ("a", "b", "c"):
         window.command_panel.input.history.add(command)
     window.command_panel.strip.show_entries(window.command_panel.input.history.entries)
-    assert window.command_panel.strip.count() == 2
+    assert window.command_panel.strip.shown == ["b", "c"]
 
 
 @pytest.mark.parametrize(
     ("style", "corner", "bottom"),
-    [("block", True, True), ("underline", False, True), ("bar", True, True), ("hidden", False, False)],
+    [("block", True, True), ("underline", False, True), ("bar", True, True), ("off", False, False)],
 )
 def test_cursor_styles(qtbot: QtBot, style: str, corner: bool, bottom: bool) -> None:
     widget = TerminalWidget(Screen(10, 3))
     qtbot.addWidget(widget)
     widget.resize(400, 300)
-    widget.set_cursor_style(style)
+    widget.set_cursor_style("block" if style == "off" else style)
+    widget.set_cursor_shown(style != "off")
     widget.show()
     qtbot.waitExposed(widget)
     image = widget.viewport().grab().toImage()
@@ -356,7 +366,7 @@ def test_cursor_styles(qtbot: QtBot, style: str, corner: bool, bottom: bool) -> 
     foreground = QColor("#d4d4d4")
 
     def lit(y: float) -> bool:
-        return image.pixelColor(int(0.5 * scale), int(y * scale)) == foreground
+        return image.pixelColor(int((widget._left + 0.5) * scale), int(y * scale)) == foreground
 
     assert (lit(2), lit(widget._cell_height - 1)) == (corner, bottom)
 
@@ -369,3 +379,105 @@ def test_window_geometry_is_remembered(window: MainWindow, qtbot: QtBot) -> None
     qtbot.addWidget(again)
     assert again.size() == size
     again.close()
+
+
+# ---------------------------------------------------------------------- view
+
+
+def test_the_title_names_the_file(window: MainWindow, tmp_path: Path) -> None:
+    assert window.windowTitle() == f"bench.termy – {tmp_path} – termy"
+    window.save_as(tmp_path / "copy.termy")
+    assert window.windowTitle().startswith("copy.termy")
+    assert window.project.name == "copy", "Save As gives the project the name of the file"
+
+
+def test_the_cursor_can_be_switched_off(window: MainWindow) -> None:
+    assert window._cursor_action.isChecked()
+    window._cursor_action.trigger()
+    assert not window.terminal._show_cursor
+    assert Settings().appearance.show_cursor == 0
+
+
+def test_row_and_column(window: MainWindow) -> None:
+    label = window._position_label
+    terminal = window.terminal
+    assert label.text() == ""
+    terminal.hovered.emit(3, 14)
+    assert label.text() == "Row 3, Col 14"
+    terminal.hovered.emit(0, 0)
+    assert label.text() == ""
+    window._position_actions["always"].trigger()
+    window._screen.y, window._screen.x = 4, 6
+    window.controller.screen_changed.emit()
+    assert label.text() == "Row 5, Col 7", "the cursor of the device"
+    terminal.hovered.emit(1, 1)
+    assert label.text() == "Row 1, Col 1"
+    window._position_actions["off"].trigger()
+    assert label.text() == ""
+    assert Settings().appearance.position == "off"
+
+
+def test_hovering_reports_the_cell(qtbot: QtBot) -> None:
+    widget = TerminalWidget(Screen(10, 3, 5))
+    qtbot.addWidget(widget)
+    widget.resize(600, 400)
+    widget.show()
+    qtbot.waitExposed(widget)
+    seen: list[tuple[int, int]] = []
+    widget.hovered.connect(lambda row, column: seen.append((row, column)))
+    width, height = widget._cell_width, widget._cell_height
+    for x, y in ((1, 1), (width * 9 + 2, height * 2 + 2), (width * 10 + 2, 1), (1, height * 3 + 2), (-5, 1)):
+        widget._emit_hovered(QPoint(widget._left + x, y))
+    assert seen == [(1, 1), (3, 10), (0, 0), (0, 0), (0, 0)]
+
+
+def test_unsupported_sequences_can_be_looked_up(window: MainWindow) -> None:
+    assert "no sequence" in window.unsupported_text()
+    Parser(window._screen).feed(b"\x1b[?1049h\x1b[?1049h\x1bY")
+    assert "2 x  CSI ?1049h" in window.unsupported_text()
+    assert "ESC Y" in window.unsupported_text()
+
+
+def test_the_terminal_asks_for_room_for_all_rows(window: MainWindow) -> None:
+    rows, height = window._screen.rows, window.terminal._cell_height
+    assert window.terminal.minimumHeight() > height * 3
+    window.terminal.resize_screen(80, 5)
+    assert window.terminal.minimumHeight() == 5 * height
+    assert rows == 23
+
+
+def test_settings_can_be_restored(qtbot: QtBot) -> None:
+    changed = Appearance("Consolas", 20, "#00ff00", "#102030", "bar", 0, "always", "off", 9)
+    dialog = SettingsDialog(changed, monospaced(11))
+    qtbot.addWidget(dialog)
+    assert dialog.appearance == changed
+    dialog.defaults_button.click()
+    assert dialog.appearance == Appearance()
+
+
+def test_project_settings_can_be_restored(qtbot: QtBot) -> None:
+    project = Project("Name", description="Text", terminal=TerminalConfig(40, 10, 5, "cp437"))
+    project.line_ending, project.local_echo = "LF", True
+    project.snapshots = SnapshotConfig(False, 5, "END")
+    project.tcp = TcpConfig("ecu", 7, 1, True, 1)
+    dialog = ProjectDialog(project)
+    qtbot.addWidget(dialog)
+    dialog.defaults_button.click()
+    dialog.apply_to(project)
+    default = Project("Name", description="Text")
+    assert (project.name, project.description) == ("Name", "Text")
+    assert (project.line_ending, project.local_echo) == ("CR", False)
+    assert (project.terminal, project.snapshots) == (default.terminal, default.snapshots)
+    assert project.tcp == TcpConfig("ecu", 7), "host and port are in the connection bar"
+
+
+def test_times_of_commands_are_a_setting(window: MainWindow) -> None:
+    window.command_panel.accepted("version")
+    strip = window.command_panel.strip
+    assert window._time_actions["hover"].isChecked()
+    window._time_actions["always"].trigger()
+    assert strip._times.isVisibleTo(strip)
+    assert Settings().appearance.times == "always"
+    assert Settings().appearance.position == "hover"
+    window._time_actions["off"].trigger()
+    assert not strip._times.isVisibleTo(strip)

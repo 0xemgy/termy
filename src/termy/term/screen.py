@@ -82,6 +82,7 @@ class Screen:
         self.unsupported: Counter[str] = Counter()
         self.reply: Callable[[bytes], None] | None = None  # answers to device queries; None: not answered
         self.bell: Callable[[], None] | None = None
+        self.before_clear: Callable[[], None] | None = None  # the device is about to empty the screen
         self.reset()
 
     def reset(self) -> None:
@@ -91,12 +92,18 @@ class Screen:
         self.tabs = set(range(8, self.cols, 8))
         self.insert = self.newline = self.reverse_screen = False
         self.x = self.y = 0
-        self._saved = _Saved()
         self._soft_reset()
         self._touch(0, self.rows)
 
+    def _hard_reset(self) -> None:
+        """RIS, sent by the device."""
+        if self.before_clear:
+            self.before_clear()
+        self.reset()
+
     def _soft_reset(self) -> None:
         self.attrs = DEFAULT
+        self._saved = _Saved()
         self.top, self.bottom = 0, self.rows - 1  # scroll region, inclusive
         self.origin = self.insert = False
         self.autowrap = self.cursor_visible = True
@@ -357,6 +364,8 @@ class Screen:
             return
         if how not in (0, 1, 2):
             return
+        if self.before_clear and (how == 2 or (how == 0 and self.x == self.y == 0)):
+            self.before_clear()
         rows = {0: range(self.y + 1, self.rows), 1: range(self.y), 2: range(self.rows)}[how]
         for y in rows:
             self.lines[y].fill(0, self.cols, self._blank)
@@ -502,7 +511,7 @@ _ESC: dict[str, Callable[[Screen], None]] = {
     "E": Screen._next_line,
     "H": lambda s: s.tabs.add(s.x),
     "M": Screen._reverse_index,
-    "c": Screen.reset,
+    "c": Screen._hard_reset,
     "#8": Screen._align,
     "\\": lambda s: None,  # end of a string
     "=": lambda s: None,  # keypad modes: the terminal has no keyboard

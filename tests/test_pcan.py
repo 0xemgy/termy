@@ -98,6 +98,31 @@ def test_state_follows_the_status_code(rig: Rig, code: int, state: BusState) -> 
     rig.qtbot.waitUntil(lambda: rig.latest.state is state)
 
 
+def test_frames_of_the_own_identifier_are_counted_apart(qtbot: QtBot) -> None:
+    rig = Rig(qtbot)
+    with qtbot.waitSignal(rig.channel.opened):
+        rig.channel.open("X", 500_000, None, (0x600, False))
+    remote = can.Message(arbitration_id=0x600, is_extended_id=False, is_remote_frame=True)
+    extended = can.Message(arbitration_id=0x600, is_extended_id=True, data=b"1")
+    for msg in (frame(), frame(can_id=0x601), remote, extended, frame()):
+        rig.devices[-1].incoming.put(msg)
+    qtbot.waitUntil(lambda: (rig.latest.rx_frames, rig.latest.rx_own) == (5, 2))
+    rig.channel.close()
+
+
+def test_counters_can_be_reset_at_bus_off(qtbot: QtBot) -> None:
+    rig = Rig(qtbot)
+    device = rig.start()
+    device.incoming.put(frame())
+    qtbot.waitUntil(lambda: rig.latest.rx_frames == 1)
+    device.code = 0x10
+    qtbot.waitUntil(lambda: rig.latest.state is BusState.OFF)
+    rig.channel.reset_counters()
+    assert (rig.latest.rx_frames, rig.latest.state) == (0, BusState.OFF)
+    assert len(rig.devices) == 1
+    rig.channel.close()
+
+
 def test_frames_are_counted_and_make_load(rig: Rig) -> None:
     device = rig.start()
     for _ in range(20):

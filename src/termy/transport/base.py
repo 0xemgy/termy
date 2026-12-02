@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from enum import Enum, auto
+from typing import NamedTuple
 
 from PySide6.QtCore import QObject, Signal
 
@@ -15,10 +16,18 @@ class State(Enum):
     CONNECTED = auto()
 
 
+class CanFrame(NamedTuple):
+    can_id: int
+    extended: bool
+    timestamp: float  # s, of the adapter
+    data: bytes
+
+
 @dataclass(frozen=True)
 class RxChunk:
     data: bytes
     t_ns: int = field(default_factory=time.monotonic_ns)
+    frames: tuple[CanFrame, ...] = ()  # where the data came from, for CAN
 
 
 class Transport(QObject):

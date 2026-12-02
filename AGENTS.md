@@ -34,7 +34,7 @@ Windows first. It belongs to the **toolsy** suite (plotty, dashy, ...), so follo
 - `uv run python tools/demo_device.py`: a device to connect to, on 127.0.0.1:2323.
 - `uv run pytest`: all tests. Those marked `hardware` run if two PCAN adapters on one terminated bus are free, else they
   are skipped.
-- `uv run pytest -m "not hardware"`: without adapters, about 25 s.
+- `uv run pytest -m "not hardware"`: without adapters, about 30 s.
 - `uv run python bench/bench_terminal.py`: throughput.
 - `uv run ruff check`, `uv run ruff format`, `uv run pyright`, `uv run lint-imports`: all must be clean.
 
@@ -45,6 +45,8 @@ Windows first. It belongs to the **toolsy** suite (plotty, dashy, ...), so follo
 ## Pitfalls
 - Git Bash heredocs break on this PC when they are large, and they change backslashes. Write files with the editing
   tools instead.
+- Don't use `QTest.qWait` together with the PCAN reader thread: it keeps Python's lock and starves the thread. Use an event
+  loop, as `qtbot.wait` does.
 - Never run two programs on the PCAN adapters at once, including a test run in the background.
 - Driving an adapter into bus-off can leave it stuck until it is re-plugged (`docs/pcan.md`). The hardware test
   `test_hw_bus_off_and_user_reset` does that. It runs only if `TERMY_TEST_BUS_OFF` is set; ask the user first.
