@@ -120,7 +120,7 @@ class ProjectDialog(_Dialog):
         tcp_form.addRow("Reconnect", self.auto_reconnect)
         tcp_form.addRow("Receive buffer", self.rx_buffer)
 
-        snapshots = QGroupBox("Snapshots in recordings")
+        snapshots = QGroupBox("Automatic snapshots in recordings")
         snapshot_form = QFormLayout(snapshots)
         self.on_clear = QCheckBox("Before the device clears the screen")
         self.on_clear.setChecked(project.snapshots.on_clear)
@@ -131,9 +131,13 @@ class ProjectDialog(_Dialog):
         self.marker = QLineEdit(project.snapshots.marker)
         self.marker.setPlaceholderText(r"none, e.g. \x1b[6n")
         self.marker.setToolTip(r"Sequence after which the screen is complete. ESC is \x1b.")
+        self.in_sidebar = QCheckBox("List them in the snapshot sidebar")
+        self.in_sidebar.setChecked(project.snapshots.in_sidebar)
+        self.in_sidebar.setToolTip("Off: automatic snapshots are only part of the recording")
         snapshot_form.addRow("Clear", self.on_clear)
         snapshot_form.addRow("Without data for", self.idle)
         snapshot_form.addRow("Marker", self.marker)
+        snapshot_form.addRow("Sidebar", self.in_sidebar)
 
         self.body.addLayout(form)
         self.body.addWidget(terminal)
@@ -157,6 +161,7 @@ class ProjectDialog(_Dialog):
         self.on_clear.setChecked(default.snapshots.on_clear)
         self.idle.setValue(default.snapshots.idle_ms)
         self.marker.setText(default.snapshots.marker)
+        self.in_sidebar.setChecked(default.snapshots.in_sidebar)
 
     def accept(self) -> None:
         if not self.name.text().strip():
@@ -193,6 +198,7 @@ class ProjectDialog(_Dialog):
             on_clear=self.on_clear.isChecked(),
             idle_ms=self.idle.value(),
             marker=self.marker.text(),
+            in_sidebar=self.in_sidebar.isChecked(),
         )
 
 
@@ -234,7 +240,10 @@ class SettingsDialog(_Dialog):
         self.history_rows = QSpinBox(minimum=1, maximum=20)
         self.shortcut_sends = QComboBox()
         self.shortcut_sends.addItems(["Load the command into the input", "Send the command at once"])
-        self.shortcut_sends.setToolTip("Commands with placeholders are always loaded")
+        self.shortcut_sends.setToolTip(
+            "For commands set to 'As in Settings' in the command manager.\n"
+            "Commands with placeholders are always loaded."
+        )
         self.connect_at_start = QCheckBox("Connect when termy starts with a project")
         self._show(appearance)
         form.addRow("Font", self.font_family)

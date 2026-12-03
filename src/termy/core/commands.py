@@ -17,8 +17,11 @@ class Command:
     alias: str = ""
     description: str = ""
     category: str = ""
-    shortcut: str = ""  # e.g. "Ctrl+1"; loads the command into the input
+    shortcut: str = ""  # F1 to F12
     extra: dict[str, Any] = field(default_factory=dict)  # unknown fields of the project file
+    # Disabled: not sent by the sidebar or the shortcut, not suggested, alias not resolved.
+    enabled: bool = True
+    shortcut_sends: bool | None = None  # the shortcut sends (True) or loads (False); None: the global setting
 
     def __post_init__(self) -> None:
         if not self.command.strip():
@@ -70,17 +73,23 @@ class Catalog:
     def by_alias(self, alias: str) -> Command | None:
         return next((c for c in self._commands if c.alias == alias), None) if alias else None
 
+    @property
+    def enabled(self) -> list[Command]:
+        return [c for c in self._commands if c.enabled]
+
 
 def resolve(line: str, catalog: Catalog) -> str:
     """What is sent for a line. Raises ValueError if a placeholder is not filled in.
 
     An alias only counts as the whole line, or with exactly as many arguments as its command has placeholders.
     Anything else is sent as typed, so that a device command that starts with an alias is never changed.
+    The alias of a disabled command is not resolved.
     """
     result = line
     words = line.split()
     if words and not catalog.by_command(line):
         command = catalog.by_alias(words[0])
+        command = command if command and command.enabled else None
         if command and len(words) == 1:
             result = command.command
         elif command and len(words) - 1 == len(command.placeholders):

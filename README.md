@@ -30,16 +30,18 @@ uv run python tools/demo_device.py --can PCAN_USBBUS2
 uv run --group exe pyinstaller --noconfirm tools/termy.spec
 ```
 This builds the folder `dist/termy` with `termy.exe` (about 110 MB). Copy the whole folder to a PC; Python is not needed
-there, for CAN the PEAK driver is. Without a console, messages go to `termy.log` in `TERMY_HOME`. The licences of the
-included libraries are in `_internal`.
+there, for CAN the PEAK driver is. If you pass it on as a zip, unpack it first: started from inside the zip, Windows
+unpacks every file at each start, which is slow. Without a console, messages go to `termy.log` in `TERMY_HOME`. The
+licences of the included libraries are in `_internal`.
 
 ## Projects
 A project file (`.termy`, JSON) holds one connection (TCP or CAN), line ending, local echo, terminal settings and the command
 catalog. For a second device, make a second project with **Save Project As**.
-- **File** menu: new, open, save as, recent projects, project settings, application settings (font, colours also around the
-  terminal, cursor, number of history rows). Both have **Restore Defaults**. Host, port, channel and identifiers are in the tool bar.
+- **File** menu: new, open, recent projects, save, save as, project settings. Application settings (font, colours also
+  around the terminal, cursor, number of history rows) are in **View > Settings**. Both have **Restore Defaults**. Host,
+  port, channel and identifiers are in the tool bar.
 - termy saves changes by itself. Without an argument it opens the last project. It connects by itself at the start if that
-  is set in **File > Settings**.
+  is set in **View > Settings**.
 - Switching asks before it ends a connection, and clears the terminal.
 
 The format is described in `docs/architecture.md` §8. Projects contain no absolute paths and can be copied to another PC.
@@ -47,32 +49,38 @@ Settings and the command history are in `TERMY_HOME` (default `%LOCALAPPDATA%\te
 includes passwords.
 
 ## Commands
-- **Commands > Manage Commands** edits the catalog of the project. The command alone is enough. Import
-  adds commands that are not there yet.
-- **Commands > Command Sidebar** (also in **View**) shows the catalog by category and the recently used commands, with their
-  shortcuts. A double click loads one into the input, **Send** sends it at once. With placeholders, it is loaded instead. Sending
-  from here does not change the order.
-- A **shortcut** such as `Ctrl+1` or `F9` loads its command into the input, or sends it at once, as set in **File >
-  Settings**.
-- **Commands > Send Control Character** sends Ctrl+C, Ctrl+D, Ctrl+Z, Esc, Ctrl+S or Ctrl+Q alone, without line ending.
-  Ctrl+C on the keyboard always copies.
+- **Tools > Manage Commands** (or **Manage…** in the sidebar) edits the catalog of the project. The command alone is
+  enough. A command can be disabled: it stays in the catalog but is greyed out and not offered. Import adds commands that
+  are not there yet.
+- **View > Command Sidebar** (Ctrl+B) shows the catalog by category, with the shortcuts. **A left click sends a command, a
+  right click puts it into the input**; with placeholders, it is always put into the input. Enter and Shift+Enter do the
+  same with the keyboard.
+- The sidebar can be docked left or right, detached, minimized to a narrow strip (**–**, or **View > Minimize
+  Sidebars**) and hidden (**✕**, Ctrl+B).
+- A **shortcut** is one of F1 to F12. It sends its command at once or puts it into the input, as set for the command in
+  the command manager; without that, as set in **View > Settings**. termy itself uses no F key.
 
 ## Command line
 - **Alias:** `start` sends `motor start`. It only counts as the whole line, or with exactly as many words behind it
   as its command has placeholders: `di enable 1` sends `digital_in set enable 1`. `start bootloader` is sent as typed.
 - **Placeholders** such as `<name>` have to be filled in before a line is sent. Ctrl+Enter sends any line as typed.
-- Click an entry of the history to load it. Nothing is sent by that, nor by choosing a suggestion. Drag to select text in
-  the history and copy it with Ctrl+C or the context menu. **View > Command Times** shows when a command was sent: under the
-  mouse (default), always, or not at all.
+- **History:** the rows above the input show the commands sent, newest at the bottom; scroll for older ones. As in the
+  sidebar, a left click sends, a right click puts the command into the input. Drag to select text and copy it with
+  Ctrl+C. **View > Command Times** shows when a command was sent: under the mouse (default), always, or not at all.
+- **Completion:** the first word is completed to a whole command from the catalog and the history. After it, each word
+  is completed from what you sent before after the same words, e.g. `dio set l` offers `led1`. Enter takes the
+  suggestion; a second Enter sends.
 
 | Key | Function |
 |---|---|
 | Tab, Shift+Tab | Complete, next or previous suggestion; next placeholder |
+| Enter | Take the suggestion, if the list is open; otherwise send |
 | Esc | Close the suggestions and restore the typed text |
 | Up, Down | Previous and next command; suggestion, if the list is open |
 | Ctrl+R | Search the history |
 | Ctrl+D | Add the line, or the last command, to the catalog |
-| F1 | All shortcuts |
+
+**Help > Keyboard Shortcuts** lists all of them, with the shortcuts of the project's commands.
 
 ## Terminal
 - Choose TCP in the tool bar, enter host and port and press **Connect** on the left. Type commands in the line at the
@@ -80,20 +88,33 @@ includes passwords.
   Settings**). A command that could not be sent stays in the line.
 - Select with the mouse: drag, double-click (word), triple-click (line), Shift+click (extend). A selection stays while
   the device updates the screen, and copies what is there at that moment.
-- **Copy as HTML** in the context menu keeps colours and styles.
+- **Copy as HTML** (**Edit** menu or context menu) keeps colours and styles. The status bar shows how many characters
+  are selected, and the size of the terminal.
+- **View > Pause Display** (Pause key) freezes what you see, to read or select it. The device's output keeps arriving and
+  is recorded; you see it after resuming. A coloured frame and a banner show the pause.
 - The supported VT100 sequences are listed in `docs/architecture.md` §6.
 
 | Key | Function |
 |---|---|
-| F6 | Go to the input line; Esc does the same from the terminal |
+| Esc | Go to the input line (in the terminal); **View > Go to Input** does the same from anywhere |
 | Ctrl+L | Clear the terminal (in the input line) |
 | Ctrl+C, Ctrl+A | Copy the selection, select the screen (in the terminal) |
+| Pause | Pause and resume the display |
 
 **View** menu: show or hide the cursor; show row and column under the mouse, always (the last
 ones when the mouse is elsewhere), or not at all.
 
+## Snapshots
+- **Tools > Take Snapshot** (or **Take** in the snapshot sidebar) keeps the screen as you see it, with its colours, and
+  copies it to the clipboard as text and HTML. No recording is needed; during one, the snapshot is recorded too.
+- **View > Snapshot Sidebar** lists the project's snapshots, newest first, with a search. Click one to see it full size in
+  the terminal; Esc or **Back to Live** returns. Selected snapshots can be copied as text or HTML, saved as `.txt` or
+  `.html`, and deleted. They are kept in `TERMY_HOME\snapshots` until you delete them.
+- Snapshots that a recording takes by itself are listed too (filter **Automatic**), unless **File > Project Settings**
+  switches that off.
+
 ## Recording and playback
-- **Recording** menu: start, pause, stop, take a snapshot, save as. Everything that is received and sent goes to a
+- **Tools** menu: start, pause, stop, save as, open a recording. Everything that is received and sent goes to a
   `.termyrec` file in `TERMY_HOME`, also if you don't save it elsewhere. The status bar shows the recorded time.
 - **Snapshots** are taken before the device clears the screen, when it has been silent for a second, and after a marker
   sequence; see **File > Project Settings**. They are detected moments, not proof that the device has finished.
@@ -124,16 +145,17 @@ While CAN is connected, the status bar shows:
   are added when there are any.
 
 Move the mouse over it for the rest: a larger load graph with single values, what the numbers mean, **Reset counters** and
-**Reset bus**. The shortcut hints are hidden meanwhile; F1 shows them.
+**Reset bus**. The shortcut hints are hidden meanwhile.
 
 At **bus off**, the channel is taken off the bus and waiting commands are discarded. Remove the cause (wiring, termination,
 bitrate), move the mouse over the bus state and press **Reset bus**. termy never resets by itself. If the reset does not help,
 unplug the adapter and plug it in again.
 
 ## If the screen looks wrong
-- **Help > Unsupported Sequences** lists what the device sent and termy ignored. The list can be copied.
-- **Rows near the top appear near the bottom:** switch off **File > Project Settings > Origin mode**.
-- A recording (**Recording > Start**) shows exactly what the device sent.
+- **Tools > Unsupported Sequences** lists what the device sent and termy ignored. The list can be copied.
+- **Origin mode** is off by default, because devices set it and still address the whole screen. If a device really uses
+  it (rows inside a scroll region appear at the top), switch it on in **File > Project Settings**.
+- A recording (**Tools > Start Recording**) shows exactly what the device sent.
 
 ## Known limitations
 - Classic CAN only. PCAN nets are not supported (ADR-003).

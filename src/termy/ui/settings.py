@@ -106,6 +106,16 @@ class Settings:
         self._ini.setValue("window/geometry", geometry)
         self._ini.setValue("window/state", state)
 
+    def sidebar(self, name: str) -> tuple[bool, int]:
+        """Minimized, and the width to restore it to."""
+        minimized = str(self._ini.value(f"window/{name}_minimized", "0")) in ("1", "true")
+        width = _int(str(self._ini.value(f"window/{name}_width", 280)), 280)
+        return minimized, max(100, min(width, 2000))
+
+    def save_sidebar(self, name: str, minimized: bool, width: int) -> None:
+        self._ini.setValue(f"window/{name}_minimized", int(minimized))
+        self._ini.setValue(f"window/{name}_width", width)
+
 
 def _int(text: str, fallback: int) -> int:
     try:

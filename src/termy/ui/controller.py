@@ -27,6 +27,7 @@ class Controller(QObject):
     state_changed = Signal(object)  # State
     error = Signal(str)
     recording_changed = Signal()  # started, paused, resumed, stopped, and while time passes
+    snapshot_recorded = Signal(str, object)  # why, screen data: a snapshot was written into the recording
 
     def __init__(self, screen: Screen, encoding: str = "utf-8", parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -83,8 +84,8 @@ class Controller(QObject):
             transport.deleteLater()
             self.state_changed.emit(State.DISCONNECTED)
 
-    def send(self, text: str, echo: bool = True) -> bool:
-        """False: nothing was sent; the reason is emitted by `error`. `echo` False: never echoed locally."""
+    def send(self, text: str) -> bool:
+        """False: nothing was sent; the reason is emitted by `error`."""
         try:
             data = text.encode(self._encoding)
         except UnicodeEncodeError as e:
@@ -96,7 +97,7 @@ class Controller(QObject):
         if not self._transport.send(data):
             return False
         self._record(lambda r: r.data("tx", data))
-        if self._local_echo and echo:
+        if self._local_echo:
             echoed = text.rstrip("\r\n").encode(self._encoding) + b"\r\n"
             self._record(lambda r: r.data("echo", echoed))
             self._parser.feed(echoed)
@@ -107,7 +108,7 @@ class Controller(QObject):
         # Recorded first: an error in the terminal must not lose data.
         can = [[f"0x{f.can_id:X}", f.extended, f.timestamp, f.data.hex()] for f in chunk.frames]
         self._record(lambda r: r.data("rx", chunk.data, chunk.t_ns, **({"can": can} if can else {})))
-        if self._recording_now:
+        if self.recording_now:
             for part, marker in self._detector.split(chunk.data, time.monotonic()):
                 self._parser.feed(part)
                 if marker:
@@ -119,7 +120,7 @@ class Controller(QObject):
     # ------------------------------------------------------------------ recording
 
     @property
-    def _recording_now(self) -> bool:
+    def recording_now(self) -> bool:
         return self.recorder is not None and not self.recorder.paused
 
     def start_recording(self, path: Path, header: dict[str, Any], snapshots: SnapshotConfig) -> bool:
@@ -159,6 +160,7 @@ class Controller(QObject):
         self.recording_changed.emit()
 
     def take_snapshot(self) -> None:
+        """Into the recording, if one is running. The window keeps its own snapshots also without."""
         self._snapshot("manual")
 
     def note(self, kind: str, **fields: Any) -> None:
@@ -180,7 +182,7 @@ class Controller(QObject):
 
     def _snapshot(self, why: str) -> None:
         """Automatic ones only if the screen has changed and is not empty."""
-        if not self._recording_now:
+        if not self.recording_now:
             return
         data = dump_snapshot(self._screen)
         if why != "manual" and (data == self._last_snapshot or not any(data["lines"])):
@@ -188,13 +190,14 @@ class Controller(QObject):
         self._last_snapshot = data
         now = datetime.now().astimezone().isoformat(timespec="milliseconds")
         self.note("snap", why=why, at=now, screen=data)
+        self.snapshot_recorded.emit(why, data)
 
     def _before_clear(self) -> None:
-        if self._recording_now and self._detector.before_clear(time.monotonic()):
+        if self.recording_now and self._detector.before_clear(time.monotonic()):
             self._snapshot("clear")
 
     def _tick(self) -> None:
-        if self._recording_now and self._detector.tick(time.monotonic()):
+        if self.recording_now and self._detector.tick(time.monotonic()):
             self._snapshot("idle")
         self._ticks += 1
         if self._ticks % _FLUSH_TICKS == 0:

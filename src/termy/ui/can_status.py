@@ -60,7 +60,10 @@ _BUS_OFF_HELP_HERE = (
 
 
 class LoadMeter(QWidget):
-    """Bus load: the course of the last minute, and a bar with the current value below."""
+    """Bus load in the popup: the last minute, a bar with the current value, single values under the mouse.
+
+    Not in the status bar (user, 2026-12-03).
+    """
 
     def __init__(self, width: int, lines: int, history: deque[float], parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -98,10 +101,6 @@ class LoadMeter(QWidget):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPolyline(QPolygonF(points))
 
-
-class _LargeLoadMeter(LoadMeter):
-    """With the single values under the mouse."""
-
     def event(self, event: QEvent) -> bool:
         if event.type() == QEvent.Type.ToolTip and isinstance(event, QHelpEvent):
             QToolTip.showText(event.globalPos(), self._tooltip(event.x()), self)
@@ -129,7 +128,7 @@ class CanDetails(QFrame):
         self.help.setWordWrap(True)
         self.help.hide()
         self.text = QLabel()
-        self.meter = _LargeLoadMeter(320, 3, history)
+        self.meter = LoadMeter(320, 3, history)
         self.reset_button = QPushButton("Reset bus")
         self.reset_button.setToolTip(
             "Reopen the channel to leave bus-off.\nFrames that were not sent yet are discarded."
@@ -226,13 +225,12 @@ class CanStatus(QWidget):
         self._connected = False
         self._history: deque[float] = deque(maxlen=int(_HISTORY_SECONDS / TICK))
         self.state_label = QLabel()
-        self.load = LoadMeter(90, 1, self._history)
         self.load_label = QLabel()
         self.counters = QLabel()
         self.details = CanDetails(self, self._history)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 0, 4, 0)
-        for widget in (self.state_label, self.load, self.load_label, self.counters):
+        for widget in (self.state_label, self.load_label, self.counters):
             layout.addWidget(widget)
         self.details.reset_button.clicked.connect(self._reset)
         self.details.counters_button.clicked.connect(channel.reset_counters)
@@ -255,7 +253,7 @@ class CanStatus(QWidget):
         self._state = BusState.OK
         self._history.clear()
         self.state_label.setToolTip("")
-        for widget in (self.load, self.load_label, self.counters):
+        for widget in (self.load_label, self.counters):
             widget.show()
         self._on_stats(BusStats())
 
@@ -265,7 +263,7 @@ class CanStatus(QWidget):
         self.state_label.setText("○ CAN bus")
         self.state_label.setToolTip("Not connected")
         self._history.clear()
-        for widget in (self.load, self.load_label, self.counters):
+        for widget in (self.load_label, self.counters):
             widget.hide()
 
     def _on_stats(self, stats: BusStats) -> None:
@@ -281,9 +279,8 @@ class CanStatus(QWidget):
             self.bus_off.emit(_BUS_OFF_HELP)
         self._state = stats.state
         self._history.append(stats.load)
-        self.load.update()
         self.details.meter.update()
-        self.load_label.setText(f"{stats.load:.0%} (peak {stats.peak:.0%})")
+        self.load_label.setText(f"load {stats.load:.0%} (peak {stats.peak:.0%})")
         parts = [
             f"TX {stats.tx_frames}",
             f"RX {stats.rx_own}",

@@ -60,6 +60,11 @@ class Line:
     def text(self) -> str:
         return "".join(self.chars)
 
+    def copy(self) -> Line:
+        line = Line(0)
+        line.chars, line.attrs = list(self.chars), list(self.attrs)
+        return line
+
 
 @dataclass
 class _Saved:
@@ -95,6 +100,23 @@ class Screen:
         self.x = self.y = 0
         self._soft_reset()
         self._touch(0, self.rows)
+
+    def copy(self) -> Screen:
+        """What is shown, for a display that must stay as it is: grid, cursor and scrollback.
+
+        Modes the device set are not part of it, nor the callbacks: nothing is ever fed into the copy.
+        """
+        other = Screen(self.cols, self.rows, self.scrollback.maxlen or 0)
+        other.lines = [line.copy() for line in self.lines]
+        other.scrollback.extend(line.copy() for line in self.scrollback)
+        other.scrolled = self.scrolled
+        other.x, other.y = self.x, self.y
+        other.cursor_visible, other.reverse_screen, other.title = (
+            self.cursor_visible,
+            self.reverse_screen,
+            self.title,
+        )
+        return other
 
     def set_ignore_origin(self, on: bool) -> None:
         """Positions always count from the first row, whatever the device says about origin mode."""

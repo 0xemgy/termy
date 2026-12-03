@@ -29,6 +29,11 @@ Statuses:
 | 018 | No sessions | Accepted |
 | 019 | An adapter is identified by its device ID | Accepted |
 | 020 | Windows program with PyInstaller, as a folder | Accepted |
+| 021 | One click semantics: a left click sends, a right click inserts | Accepted |
+| 022 | Completion learns words from the history; Enter accepts a suggestion | Accepted |
+| 023 | Display pause through a frozen copy of the screen | Accepted |
+| 024 | F1 to F12 belong to the commands | Accepted |
+| 025 | Snapshots per project, kept until deleted, in their own sidebar | Accepted |
 
 ## Deviations from the spec
 
@@ -44,17 +49,20 @@ Statuses:
 | §11 detect lost messages | Not possible with raw framing; only overruns and bus errors | 004 |
 | §6.2 example: `sta` suggests `stop` | Not suggested; `motor stop` doesn't contain `sta` | – |
 | §2 resize the relative panel heights | The command line is as high as it has to be, the terminal takes the rest (user, 2026-12-02) | – |
-| §6.2 shortcuts for commands | A shortcut loads the command into the input; sending at once is a setting (user, 2026-12-02) | – |
+| §6.2 shortcuts for commands | Only F1 to F12. Loading or sending is chosen per command, with a setting as the default (user, 2026-12-02 and 2026-12-03) | 024 |
+| §6.2 shortcuts of termy | Fixed, from one list; the overview and Go to Input have none (user, 2026-12-03) | 024 |
 | §13 colour palette | Text and background colour; the 16 ANSI colours are fixed | – |
 | §5.2 no duplicate consecutive commands | Every sent command is stored, with its time (user, 2026-12-02); Up and Down skip repetitions | – |
+| §8 send control characters | Removed; not needed (user, 2026-12-03) | – |
 | §12 sessions | None; a project is one device or connection | 018 |
 | §14.2 recording of dirty regions | Left out; the raw events already contain it | 010 |
 | §14.3 heuristic detection | Left out until a device needs it | 011 |
 | §17 structure, §20 order | Fewer files; different order | 013, 014 |
 
 Conflicts inside the spec, and how they are resolved:
-- **§7 "Enter executes the selected command" and §5.4 "do not execute commands when selecting suggestions":** Tab puts
-  the suggestion into the input; Enter sends what the input shows.
+- **§7 "Enter executes the selected command" and §5.4 "do not execute commands when selecting suggestions":** with the
+  list of suggestions open, Enter takes the selected one into the input and closes the list; a second Enter sends
+  (ADR-022, replaces the earlier resolution "Enter sends what the input shows").
 - **§5.4 "resolve an alias" and "allow sending arbitrary commands":** strict resolution, and Ctrl+Enter sends verbatim
   (ADR-006).
 
@@ -357,3 +365,97 @@ Conflicts inside the spec, and how they are resolved:
 **Consequences**
 - The whole folder has to be copied. It is not signed, so Windows may warn.
 - python-can (LGPL) is pure Python inside the program. It can be replaced by building again from source.
+- The zip made from the folder must be unpacked before termy is started (user, 2026-12-03). Started from inside the zip,
+  Windows unpacks every file first, which makes the start slow. An installer is not needed for that.
+
+## ADR-021: One click semantics: a left click sends, a right click inserts
+**Status:** Accepted, 2026-12-03 (user).
+
+**Decision**
+- In the command sidebar and in the history, a left click sends a command and a right click puts it into the input.
+  A command with placeholders is always put into the input. The second click of a double click does nothing.
+- In the sidebar, Enter sends and Shift+Enter inserts. Neither has a context menu or a Send column any more.
+- Disabled commands are greyed out in the sidebar. They are not sent by a click or a shortcut, not offered by completion,
+  and their alias is not resolved. Typed by hand, their text is still sent.
+
+**Why**
+- The same gesture must do the same thing everywhere; before, the sidebar needed a double click and the history a menu.
+- A click in the history that only selects text does nothing, so copying a part of an old command still works.
+
+## ADR-022: Completion learns words from the history; Enter accepts a suggestion
+**Status:** Accepted, 2026-12-03 (user).
+
+**Decision**
+- In the first word, whole commands are suggested as before (catalog, then history).
+- After it, the word at the cursor is completed. The words before it are the context. Candidates are the words that
+  followed the same context in the history (newest first) and in the enabled commands of the catalog, compared without
+  case. Only words that start with what is typed are offered; placeholders are not. If none fits, whole lines are
+  suggested as before.
+- A space is added after a word only if a known command goes on after it.
+- With the list open, Enter takes the selected suggestion into the input and closes the list, without sending. Esc
+  restores what was typed.
+
+**Why**
+- Device commands have arguments that repeat (`dio set led1 1`); typing them again was the most frequent complaint.
+- Words are learned, never invented, so completion can't make up an argument the device doesn't know.
+- Words that only contain the typed text were offered at first; `l` then matched `fan_enable`, which was confusing.
+
+**Consequences**
+- Enter needs to be pressed twice to send a suggestion. This replaces the earlier resolution of spec §5.4 and §7.
+
+## ADR-023: Display pause through a frozen copy of the screen
+**Status:** Accepted, 2026-12-03 (user).
+
+**Decision**
+- Pause Display (Pause key) shows a copy of the screen (`Screen.copy()`). The device's data keeps going into the live
+  screen and into a running recording; the connection is not touched. Resume shows the live screen again.
+- A coloured margin and a banner above the terminal show that the display is paused, and the banner resumes it.
+- Clearing the terminal, a new size, another project and opening a recording resume first, so they act on the live screen.
+
+**Why**
+- Reading or selecting while a device writes continuously was not possible. Stopping the transport would lose data or
+  block the device.
+- The widget already shows any `Screen` (playback uses it), so a copy is enough; nothing new is drawn.
+
+## ADR-024: F1 to F12 belong to the commands
+**Status:** Accepted, 2026-12-03 (user). Replaces the shortcut rules of 2026-12-02.
+
+**Decision**
+- A command's shortcut may only be one of F1 to F12, without modifiers, as in the tool used before termy. termy uses no
+  F key itself.
+- termy's own shortcuts are fixed and listed in one place, `ui/shortcuts.py`. The overview of the shortcuts and Go to
+  Input have none; they are in the menus.
+- A shortcut that is no longer allowed stays in the project file, does nothing, and is reported once when the project
+  is loaded. The command manager does not accept it.
+- Whether a shortcut sends or only loads the command is set per command. Without a setting of its own, the setting in
+  Settings counts.
+
+**Why**
+- The users know their commands by F key from the old tool.
+- Fixed shortcuts in one list can't conflict, and the overview can't be wrong.
+
+## ADR-025: Snapshots per project, kept until deleted, in their own sidebar
+**Status:** Accepted, 2026-12-03 (user), including the scope per project and the file names.
+
+**Decision**
+- Take Snapshot works always, also without a recording. It takes the screen as it is shown (a paused display too),
+  stores it, lists it and copies it to the clipboard as text and HTML. If a recording is running and the display is
+  live, the snapshot also goes into the recording, as before.
+- Snapshots are kept with their colours as JSON, one file each, in `termy home\snapshots\<project id>\`, named by the
+  time they were taken. They stay until the user deletes them.
+- The snapshot sidebar lists the project's snapshots, newest first, with a search and a filter for automatic ones. A
+  click shows one full size in the terminal, with a banner; Esc or the banner goes back to the live screen, and the
+  device's output goes on underneath. Selected snapshots can be copied as text or HTML, saved as `.txt` or `.html`
+  (name `<project>_<time>`), and deleted after a question.
+- Automatic snapshots of a recording are listed too, unless the project switches that off
+  (`snapshots.in_sidebar`).
+- The sidebar is a dock of its own, tabbed with the command sidebar. Tabbed sidebars are minimized together, and their
+  tabs are on the outer edge, so a minimized group stays narrow.
+
+**Why**
+- The user wants to look at and pass on what a device showed, without starting a recording.
+- Stored as data, a snapshot can be shown again with colours and turned into any format later. Text and HTML are enough
+  for now (user).
+
+**Alternatives**
+- A text file per snapshot (planned first): no colours, can't be shown again.

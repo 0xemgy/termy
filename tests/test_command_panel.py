@@ -1,17 +1,16 @@
 from __future__ import annotations
 
 from datetime import datetime
-from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QContextMenuEvent
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
 from termy.core.commands import Catalog, Command
 from termy.core.history import Entry, History
-from termy.ui import command_panel
-from termy.ui.command_panel import CommandPanel, HistoryStrip
+from termy.ui.command_panel import CLICK_HELP, CommandPanel, HistoryStrip
 
 Key = Qt.Key
 CTRL = Qt.KeyboardModifier.ControlModifier
@@ -36,9 +35,11 @@ class Rig:
         self.panel.set_project(lambda: CATALOG, self.history)
         self.sent: list[str] = []
         self.added: list[str] = []
+        self.from_history: list[str] = []  # sent at once by a click
         self.online = True
         self.panel.submitted.connect(self._on_submitted)
         self.panel.add_requested.connect(self.added.append)
+        self.panel.send_requested.connect(self.from_history.append)
         qtbot.addWidget(self.panel)
         self.panel.show()
         qtbot.waitExposed(self.panel)
@@ -127,9 +128,11 @@ def test_the_example_of_the_spec_with_the_keyboard_alone(rig: Rig) -> None:
     assert rig.press(Key.Key_Tab) == "motor start"
     assert rig.press(Key.Key_Backtab) == "get status"
     assert rig.sent == []
+    assert rig.press(Key.Key_Return) == "get status"
+    assert rig.sent == [], "the first Enter takes the suggestion"
+    assert rig.popup == []
     rig.press(Key.Key_Return)
     assert rig.sent == ["get status"]
-    assert rig.popup == []
 
 
 def test_up_and_down_choose_in_the_open_list(rig: Rig) -> None:
@@ -140,6 +143,7 @@ def test_up_and_down_choose_in_the_open_list(rig: Rig) -> None:
     assert texts == ["motor start", "get status", "motor stop", "get status"]
     assert rig.input.popup.currentRow() == 1
     assert len(rig.popup) == 3, "the list stays open"
+    rig.press(Key.Key_Return)
     rig.press(Key.Key_Return)
     assert rig.sent == ["get status"]
     assert rig.press(Key.Key_Up) == "get status", "without the list, it is the history"
@@ -182,6 +186,31 @@ def test_placeholders_are_visited_with_tab(rig: Rig) -> None:
     rig.type("1")
     rig.press(Key.Key_Return)
     assert rig.sent == ["digital_in set enable 1"]
+
+
+LEARNED = ["dio set led_status 1", "dio set led_error 0", "dio set fan_enable true", "can filter 250000"]
+
+
+def test_words_and_values_are_learned_from_the_history(qtbot: QtBot) -> None:
+    rig = Rig(qtbot, LEARNED)
+    rig.type("dio set l")
+    assert rig.press(Key.Key_Tab) == "dio set led_error "
+    assert [line.strip() for line in rig.popup] == ["led_error", "led_status"]
+    assert rig.press(Key.Key_Tab) == "dio set led_status "
+    assert rig.press(Key.Key_Return) == "dio set led_status "
+    assert rig.sent == [] and rig.popup == []
+    assert rig.press(Key.Key_Tab) == "dio set led_status 1", "one value: taken at once"
+    assert rig.input.cursorPosition() == len("dio set led_status 1")
+
+
+def test_word_completion_keeps_the_rest_of_the_line_and_escape_the_cursor(qtbot: QtBot) -> None:
+    rig = Rig(qtbot, LEARNED)
+    rig.type("dio set l 1")
+    rig.input.setCursorPosition(len("dio set l"))
+    assert rig.press(Key.Key_Tab) == "dio set led_error 1"
+    assert rig.input.cursorPosition() == len("dio set led_error")
+    assert rig.press(Key.Key_Escape) == "dio set l 1"
+    assert rig.input.cursorPosition() == len("dio set l")
 
 
 def test_a_click_on_the_list_leaves_the_focus_in_the_input(rig: Rig) -> None:
@@ -249,60 +278,84 @@ def test_search_without_result_keeps_the_text_on_enter(rig: Rig) -> None:
     assert rig.sent == []
 
 
-def line_center(strip: HistoryStrip, row: int) -> QPoint:
-    height = strip.fontMetrics().lineSpacing()
-    return QPoint(12, round(strip.document().documentMargin()) + row * height + height // 2)
+def line_center(strip: HistoryStrip, index: int) -> QPoint:
+    """The middle of an entry of the history, as it is scrolled now; below the last one for a higher index."""
+    block = strip.document().findBlockByNumber(min(index, strip.document().blockCount() - 1))
+    area = strip.blockBoundingGeometry(block).translated(strip.contentOffset())
+    below = max(0, index - strip.document().blockCount() + 1) * area.height()
+    return QPoint(12, round(area.center().y() + below))
 
 
-def test_strip_shows_the_last_commands_and_loads_on_click(rig: Rig) -> None:
+def click(rig: Rig, index: int, button: Qt.MouseButton = Qt.MouseButton.LeftButton) -> None:
     strip = rig.panel.strip
-    assert strip.shown == ["two", "three", "four"]
-    assert strip.verticalScrollBar().maximum() == 0, "the newest is cut off"
-    rig.qtbot.mouseClick(strip.viewport(), Qt.MouseButton.LeftButton, pos=line_center(strip, 1))
-    assert rig.input.text() == "three"
-    assert rig.sent == []
+    rig.qtbot.mouseClick(strip.viewport(), button, pos=line_center(strip, index))
+
+
+def test_strip_scrolls_through_all_commands(rig: Rig) -> None:
+    strip = rig.panel.strip
+    assert strip.shown == ["one", "two", "three", "four"]
+    bar = strip.verticalScrollBar()
+    assert bar.maximum() > 0
+    assert bar.value() == bar.maximum(), "the newest are visible"
+    bar.setValue(0)
+    rig.type("five")
+    rig.press(Key.Key_Return)
+    assert bar.value() == bar.maximum(), "after sending, the newest is visible again"
+
+
+def test_a_left_click_sends_and_a_right_click_puts_into_the_input(rig: Rig) -> None:
+    rig.type("typed")
+    click(rig, 2)
+    assert rig.from_history == ["three"]
+    assert rig.input.text() == "typed", "sending keeps what is typed"
+    click(rig, 1, Qt.MouseButton.RightButton)
+    assert rig.input.text() == "two"
+    assert rig.from_history == ["three"]
     assert QApplication.focusWidget() is rig.input
+
+
+def test_a_double_click_sends_once(rig: Rig) -> None:
+    strip = rig.panel.strip
+    point = line_center(strip, 3)
+    rig.qtbot.mouseClick(strip.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    rig.qtbot.mouseDClick(strip.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    rig.qtbot.mouseRelease(strip.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    assert rig.from_history == ["four"]
 
 
 def test_a_click_below_the_entries_does_nothing(qtbot: QtBot) -> None:
     rig = Rig(qtbot, ["only"])
     rig.type("typed")
-    strip = rig.panel.strip
-    rig.qtbot.mouseClick(strip.viewport(), Qt.MouseButton.LeftButton, pos=line_center(strip, 2))
+    click(rig, 2)
+    click(rig, 2, Qt.MouseButton.RightButton)
     assert rig.input.text() == "typed"
+    assert rig.from_history == []
 
 
-def test_history_can_be_selected_and_copied(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_history_can_be_selected_and_copied(rig: Rig) -> None:
     strip, view = rig.panel.strip, rig.panel.strip.viewport()
     rig.type("typed")
-    a, b = line_center(strip, 0), line_center(strip, 1)
+    a, b = line_center(strip, 1), line_center(strip, 2)
     rig.qtbot.mousePress(view, Qt.MouseButton.LeftButton, pos=QPoint(2, a.y()))
     rig.qtbot.mouseMove(view, QPoint(300, b.y()))
     rig.qtbot.mouseRelease(view, Qt.MouseButton.LeftButton, pos=QPoint(300, b.y()))
     assert strip.textCursor().selectedText().split("\u2029") == ["two", "three"]
     assert rig.input.text() == "typed", "selecting loads nothing"
-    copied: list[bool] = []
-    monkeypatch.setattr(strip, "copy", lambda: copied.append(True))
-    actions = {a.text(): a for a in strip.menu_for("two").actions()}
-    actions["Copy"].trigger()
-    assert copied == [True]
+    assert rig.from_history == [], "and sends nothing"  # Ctrl+C is Qt's own copy of the selection
 
 
-def test_copying_without_selection_takes_the_clicked_command(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    texts: list[str] = []
-    clipboard = SimpleNamespace(setText=texts.append)
-    monkeypatch.setattr(command_panel, "QGuiApplication", SimpleNamespace(clipboard=lambda: clipboard))
-    {a.text(): a for a in rig.panel.strip.menu_for("two").actions()}["Copy"].trigger()
-    assert texts == ["two"]
+def test_there_is_no_context_menu(rig: Rig) -> None:
+    event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, line_center(rig.panel.strip, 1))
+    rig.panel.strip.contextMenuEvent(event)
+    assert event.isAccepted()
+    assert QApplication.activePopupWidget() is None
 
 
 def test_a_repeated_command_is_shown_each_time(rig: Rig) -> None:
     for _ in range(2):
         rig.type("version")
         rig.press(Key.Key_Return)
-    assert rig.panel.strip.shown == ["four", "version", "version"]
+    assert rig.panel.strip.shown == ["one", "two", "three", "four", "version", "version"]
 
 
 def test_times_under_the_mouse_always_or_never(rig: Rig) -> None:
@@ -311,7 +364,11 @@ def test_times_under_the_mouse_always_or_never(rig: Rig) -> None:
     today = datetime.now().astimezone().replace(hour=0, minute=0, second=5)
     strip.show_entries([Entry("unknown"), Entry("same", sent), Entry("same", today)])
     tips = [strip.tip_at(line_center(strip, row)) for row in range(3)]
-    assert tips == ["", "Sent 2026-12-01 14:03:11", f"Sent {today:%Y-%m-%d} 00:00:05"]
+    assert tips == [
+        CLICK_HELP,
+        f"Sent 2026-12-01 14:03:11\n{CLICK_HELP}",
+        f"Sent {today:%Y-%m-%d} 00:00:05\n{CLICK_HELP}",
+    ]
     assert not strip._times.isVisible()
     strip.set_times("always")
     assert strip._times.isVisible()
@@ -321,17 +378,17 @@ def test_times_under_the_mouse_always_or_never(rig: Rig) -> None:
     )
     strip.selectAll()
     assert strip.textCursor().selectedText() == "unknown\u2029same\u2029same", "times are not copied"
-    rig.qtbot.mouseClick(strip.viewport(), Qt.MouseButton.LeftButton, pos=line_center(strip, 1))
-    assert rig.input.text() == "same"
+    click(rig, 1)
+    assert rig.from_history == ["same"]
     strip.set_times("off")
     assert not strip._times.isVisible()
-    assert strip.tip_at(line_center(strip, 1)) == ""
+    assert strip.tip_at(line_center(strip, 1)) == CLICK_HELP
 
 
 def test_the_history_can_not_be_edited(rig: Rig) -> None:
     rig.panel.strip.setFocus()
     rig.qtbot.keyClicks(rig.panel.strip, "x")
-    assert rig.panel.strip.shown == ["two", "three", "four"]
+    assert rig.panel.strip.shown == ["one", "two", "three", "four"]
 
 
 def test_the_send_button_does_the_same_as_enter(rig: Rig) -> None:
@@ -391,7 +448,4 @@ def test_quick_add(rig: Rig) -> None:
     rig.type("new command")
     rig.press(Key.Key_D, CTRL)
     assert rig.added == ["four", "new command"]
-    actions = {a.text(): a for a in rig.panel.strip.menu_for("two").actions()}
-    actions["Add to Catalog"].trigger()
-    assert rig.added[-1] == "two"
     assert rig.sent == []

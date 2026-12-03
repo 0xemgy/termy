@@ -11,7 +11,7 @@ from pytestqt.qtbot import QtBot
 from termy.core.project import CanConfig, load
 from termy.transport import pcan
 from termy.transport.pcan import ChannelInfo, PcanChannel
-from termy.ui import connection_bar
+from termy.ui import can_status, connection_bar
 from termy.ui.main_window import MainWindow
 from test_pcan import FakeDevice, frame
 
@@ -99,6 +99,16 @@ def test_bus_off_is_shown_and_reset_by_the_user(qtbot: QtBot, monkeypatch: pytes
     qtbot.waitUntil(lambda: "OK" in w.panel.state_label.text())
     assert len(w.devices) == 2
     assert not w.panel.details.help.isVisible()
+
+
+def test_the_load_graph_is_only_in_the_popup(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+    """User, 2026-12-03: the status bar shows the load as text."""
+    w = Window(qtbot, monkeypatch, [ADAPTER])
+    w.connect()
+    qtbot.waitUntil(lambda: "load" in w.panel.load_label.text())
+    meters = w.panel.findChildren(can_status.LoadMeter)
+    assert meters == [w.panel.details.meter]
+    assert w.panel.details.meter.window() is w.panel.details
 
 
 def test_disconnect_and_connect_again(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -499,7 +509,8 @@ def test_a_selected_ext_comes_back_with_what_was_typed(ids: Ids) -> None:
     ids.extended.click()
     ids.box.setFocus()
     assert ids.shown == "0x123 ext"
-    assert [ids.press(Qt.Key.Key_Up) for _ in range(3)] == ["0x18DA10F1 ext", "0x123", "0x12 ext"]
+    # 0x600 stays in the list: it is the one loaded with the project.
+    assert [ids.press(Qt.Key.Key_Up) for _ in range(3)] == ["0x600", "0x18DA10F1 ext", "0x123"]
     assert ids.press(Qt.Key.Key_Escape) == "0x123 ext"
     ids.type("5")
     assert ids.shown == "5 ext", "it stays selected"
@@ -537,15 +548,15 @@ def test_tab_moves_the_focus_if_nothing_matches_or_was_typed(ids: Ids) -> None:
     assert ids.box.currentText() == "0x77"
 
 
-def test_the_identifier_of_the_project_is_highlighted(ids: Ids) -> None:
-    def bold() -> list[str]:
-        fonts = [
-            (ids.box.itemText(i), ids.box.itemData(i, Qt.ItemDataRole.FontRole))
-            for i in range(ids.box.count())
-        ]
-        return [text for text, font in fonts if font and font.bold()]
+def _bold(ids: Ids) -> list[str]:
+    fonts = [
+        (ids.box.itemText(i), ids.box.itemData(i, Qt.ItemDataRole.FontRole)) for i in range(ids.box.count())
+    ]
+    return [text for text, font in fonts if font and font.bold()]
 
-    assert bold() == ["0x600"], "also if it was never used"
+
+def test_the_identifier_as_loaded_is_highlighted(ids: Ids) -> None:
+    assert _bold(ids) == ["0x600"], "also if it was never used"
     assert ids.box.edit.font().bold()
     ids.press(Qt.Key.Key_Up)
     assert not ids.box.edit.font().bold()
@@ -554,10 +565,27 @@ def test_the_identifier_of_the_project_is_highlighted(ids: Ids) -> None:
     ids.extended.setChecked(True)
     assert not ids.box.edit.font().bold(), "0x600 extended is another one"
     ids.extended.setChecked(False)
+    assert ids.box.edit.font().bold()
+
+
+def test_a_changed_identifier_is_saved_but_not_bold(ids: Ids, tmp_path: Path) -> None:
+    """Bold is what the project was loaded with; autosave and Ctrl+S don't change that (user, 2026-12-03)."""
+    window = ids.w.window
     ids.type("123")
     ids.press(Qt.Key.Key_Tab)
-    ids.w.window.command_panel.input.setFocus()
-    ids.qtbot.waitUntil(lambda: bold() == ["0x123"])
+    window.command_panel.input.setFocus()
+    ids.qtbot.waitUntil(lambda: window.project.can.tx_id == 0x123)
+    assert load(window.file.path).project.can.tx_id == 0x123, "saved at once"
+    assert _bold(ids) == ["0x600"]
+    assert not ids.box.edit.font().bold()
+    window.save_project()
+    assert _bold(ids) == ["0x600"]
+    window.save_as(tmp_path / "copy.termy")
+    assert _bold(ids) == ["0x600"]
+    assert not ids.box.edit.font().bold()
+
+    window.open_project(tmp_path / "copy.termy")
+    assert _bold(ids) == ["0x123"], "another project was loaded"
     assert ids.box.edit.font().bold()
 
 

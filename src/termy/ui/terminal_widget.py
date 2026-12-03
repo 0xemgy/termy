@@ -22,7 +22,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QMenu, QWidget
 
-from termy.term.screen import RGB, Attrs, Line, Screen
+from termy.term.screen import DEFAULT, RGB, Attrs, Line, Screen
 from termy.term.selection import Position, Selection, Unit
 from termy.ui.fonts import monospaced
 
@@ -67,6 +67,7 @@ class TerminalWidget(QAbstractScrollArea):
     cleared = Signal()  # by the user
     resized = Signal(int, int)  # columns and rows, by the user
     hovered = Signal(int, int)  # row and column under the mouse from 1; 0, 0: none
+    selection_changed = Signal()  # also while dragging
 
     def __init__(self, screen: Screen, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -147,14 +148,17 @@ class TerminalWidget(QAbstractScrollArea):
         self.model = screen
         self.selection = Selection(screen)
         self._following = True
+        self._fit()
         self._show_changes(everything=True)
+        self.selection_changed.emit()
 
     def clear_terminal(self) -> None:
-        self.cleared.emit()
+        self.cleared.emit()  # first: a slot may switch to another model, which is then cleared
         self.selection.clear()
         self.model.clear()
         self._following = True
         self.schedule_update()
+        self.selection_changed.emit()
 
     def copy(self) -> None:
         if text := self.selection.text:
@@ -170,36 +174,40 @@ class TerminalWidget(QAbstractScrollArea):
 
     def selected_html(self) -> str:
         span = self.selection.span
-        rows = [self._row_html(n) for n in range(span[0][0], span[1][0] + 1)] if span else []
-        style = f"font-family:monospace;color:{self._fg.name()};background:{self._bg.name()}"
-        return f'<pre style="{style}">{"<br>".join(rows)}</pre>'
+        numbers = range(span[0][0], span[1][0] + 1) if span else range(0)
+        rows: list[tuple[Line, int, int]] = []
+        for n in numbers:
+            start, end = self.selection.columns(n) or (0, 0)
+            rows.append((self.model.line_at(n), start, end))
+        return lines_html(rows, self._fg, self._bg, self.model.reverse_screen)
 
-    def _row_html(self, number: int) -> str:
-        line = self.model.line_at(number)
-        start, end = self.selection.columns(number) or (0, 0)
-        parts: list[str] = []
-        for attrs, cells in groupby(range(start, end), key=lambda x: line.attrs[x]):
-            fg, bg = self._colors(attrs)
-            style = f"color:{fg.name()};background:{bg.name()}"
-            style += ";font-weight:bold" * attrs.bold + ";font-style:italic" * attrs.italic
-            style += ";text-decoration:underline" * attrs.underline
-            parts.append(f'<span style="{style}">{escape("".join(line.chars[x] for x in cells))}</span>')
-        return "".join(parts)
+    def screen_html(self, screen: Screen) -> str:
+        """A whole screen with this widget's colours, e.g. a snapshot."""
+        rows = [(line, 0, len(line.chars) - _blank_end(line)) for line in screen.lines]
+        return lines_html(rows, self._fg, self._bg, screen.reverse_screen)
+
+    @property
+    def selected_count(self) -> int:
+        """Characters that Copy would put on the clipboard."""
+        return len(self.selection.text)
 
     def select_all(self) -> None:
         self.selection.select_screen()
         self.viewport().update()
+        self.selection_changed.emit()
 
     def clear_selection(self) -> None:
         self.selection.clear()
         self.viewport().update()
+        self.selection_changed.emit()
 
     def resize_screen(self, cols: int, rows: int) -> None:
-        self.resized.emit(cols, rows)
+        self.resized.emit(cols, rows)  # first: a slot may switch to another model, which is then resized
         self.selection.clear()
         self.model.resize(cols, rows)
         self._fit()
         self._show_changes(everything=True)
+        self.selection_changed.emit()
 
     def sizeHint(self) -> QSize:
         bar = self.verticalScrollBar().sizeHint().width()
@@ -332,9 +340,7 @@ class TerminalWidget(QAbstractScrollArea):
             painter.fillRect(x, y + self._ascent + 1, width, 1, fg)
 
     def _colors(self, attrs: Attrs) -> tuple[QColor, QColor]:
-        fg = _color(attrs.fg, self._fg)
-        bg = _color(attrs.bg, self._bg)
-        return (bg, fg) if attrs.reverse != self.model.reverse_screen else (fg, bg)
+        return _colors(attrs, self._fg, self._bg, self.model.reverse_screen)
 
     # ------------------------------------------------------------------ mouse
 
@@ -360,6 +366,7 @@ class TerminalWidget(QAbstractScrollArea):
             self.selection.start(self._position(point, unit is Unit.CHARACTER), unit)
         self._dragging = True
         self.viewport().update()
+        self.selection_changed.emit()
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         self.mousePressEvent(event)  # Qt reports the second press only here
@@ -387,6 +394,7 @@ class TerminalWidget(QAbstractScrollArea):
                 bar.setValue(bar.value() + 1)
             self.selection.extend(self._position(point, self._clicks % 3 == 1))
             self.viewport().update()
+            self.selection_changed.emit()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         self._dragging = False
@@ -441,6 +449,40 @@ class TerminalWidget(QAbstractScrollArea):
         menu.addSeparator()
         menu.addAction(clear)
         return menu
+
+
+def lines_html(rows: list[tuple[Line, int, int]], fg: QColor, bg: QColor, reverse_screen: bool) -> str:
+    """Rows as (line, first column, end column) in HTML, with colours and styles."""
+    style = f"font-family:monospace;color:{fg.name()};background:{bg.name()}"
+    return (
+        f'<pre style="{style}">{"<br>".join(_row_html(*row, fg, bg, reverse_screen) for row in rows)}</pre>'
+    )
+
+
+def _row_html(line: Line, start: int, end: int, fg: QColor, bg: QColor, reverse_screen: bool) -> str:
+    parts: list[str] = []
+    for attrs, cells in groupby(range(start, end), key=lambda x: line.attrs[x]):
+        fore, back = _colors(attrs, fg, bg, reverse_screen)
+        style = f"color:{fore.name()};background:{back.name()}"
+        style += ";font-weight:bold" * attrs.bold + ";font-style:italic" * attrs.italic
+        style += ";text-decoration:underline" * attrs.underline
+        parts.append(f'<span style="{style}">{escape("".join(line.chars[x] for x in cells))}</span>')
+    return "".join(parts)
+
+
+def _blank_end(line: Line) -> int:
+    """Untouched blanks at the end of a line."""
+    count = 0
+    for char, attrs in zip(reversed(line.chars), reversed(line.attrs), strict=True):
+        if char != " " or attrs != DEFAULT:
+            break
+        count += 1
+    return count
+
+
+def _colors(attrs: Attrs, fg: QColor, bg: QColor, reverse_screen: bool) -> tuple[QColor, QColor]:
+    fore, back = _color(attrs.fg, fg), _color(attrs.bg, bg)
+    return (back, fore) if attrs.reverse != reverse_screen else (fore, back)
 
 
 def _color(value: int | None, default: QColor) -> QColor:

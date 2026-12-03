@@ -35,11 +35,12 @@ src/termy/
     core/                    no Qt
         commands.py          Command, placeholders, catalog, resolution
         history.py           command history, navigation, search
-        completion.py        ranking of suggestions
+        completion.py        suggestions: whole commands, and words learned from the history
         files.py             termy home, atomic writing
         project.py           Project, validation, migration
         recording.py         .termyrec writer and reader
         refresh.py           when to take a snapshot
+        snapshots.py         a project's snapshots, stored until deleted
     term/                    no Qt
         parser.py            byte parser (state machine)
         screen.py            grid, cursor, modes, scrollback, resize
@@ -59,12 +60,14 @@ src/termy/
         identifier_box.py    CAN identifier with the ones used before
         connection_bar.py    choice of TCP or CAN, its settings, one Connect button
         main_window.py       window, menus, status bar, hint bar
-        shortcuts.py         texts of the hint bar and the F1 overview
+        shortcuts.py         termy's fixed shortcuts: hint bar and overview
         controller.py        Controller: transport, terminal and recorder meet
         player.py            Player, playback bar
         terminal_widget.py   painting, selection, clipboard
         command_panel.py     history strip, input line, Send button, popup
-        command_manager.py   command manager (dialog), command browser (dock)
+        command_manager.py   command manager (dialog), command browser (sidebar content)
+        sidebar.py           dock that minimizes to a narrow rail
+        snapshot_panel.py    snapshot sidebar: list, view, copy, save, delete
         dialogs.py           project and application settings
         settings.py          application settings in an INI file
 tools/demo_device.py         TCP server that behaves like an ECU with a VT100 screen
@@ -86,12 +89,13 @@ Frozen dataclasses with explicit validation. No validation library.
 | Model | Fields |
 |---|---|
 | `RxChunk` | `data: bytes`, `t_ns: int` (monotonic), `frames` (CAN metadata, empty for TCP) |
-| `Command` | `command`, `alias`, `description`, `category`, `shortcut` |
+| `Command` | `command`, `alias`, `description`, `category`, `shortcut` (F1–F12), `enabled`, `shortcut_sends` (None: the setting) |
 | `TerminalConfig` | `cols=80`, `rows=23`, `scrollback=2000`, `encoding`, font, colours, cursor |
 | `TcpConfig` | `host`, `port`, `timeout_ms`, `auto_reconnect`, `rx_buffer` |
 | `CanConfig` | `channel`, `device_id`, `bitrate`, `tx_id`, `tx_extended`, `rx_id`, `rx_extended` |
 | `Project` | `schema`, `version`, `id` (UUID), `name`, `description`, `terminal`, `transport`, `tcp`, `can`, `line_ending`, `local_echo`, `snapshots`, `commands` |
-| `Snapshot` | time, reason, size, cursor, rows as runs of (text, attributes) |
+| snapshot data | size, cursor, rows as runs of (text, attributes) (`term/snapshot.py`) |
+| `Snapshot` | time taken, reason, the snapshot data, whether it is also in a recording, its file (`core/snapshots.py`) |
 
 There are no sessions: one project is one device or connection (ADR-018). Runtime state
 (socket, connection state, statistics) lives only in `Controller` and is never persisted.
@@ -187,8 +191,9 @@ Three layers: **parser** (bytes to actions), **screen** (grid and state), **widg
 - Lines scrolled off a region that starts in row 1 go to the scrollback.
 - Resizing keeps the content: rows are dropped below the cursor first, then at the top into the scrollback.
 - A device can't change the size (132-column mode is ignored).
-- Origin mode is followed as on a VT100, unless the project switches that off (`origin_mode`), for devices that set it but
-  address the whole screen. Then it is ignored completely, also when the cursor is restored.
+- Origin mode is ignored by default (`origin_mode` false, user 2026-12-03), because devices set it and still address the
+  whole screen; it is then ignored completely, also when the cursor is restored. Switched on in the project, it is
+  followed as on a VT100.
 - An unterminated string (OSC, DCS) ends after 4096 bytes.
 
 | Supported | Not supported, consumed silently |
@@ -208,7 +213,10 @@ Three layers: **parser** (bytes to actions), **screen** (grid and state), **widg
 - A flood of data can't freeze the window: the TCP transport delivers at most 4096 bytes per event-loop turn.
 - Lines have absolute numbers that stay the same when they scroll. View and selection use them. Limit: if a region
   scrolls into the scrollback, the rows below that region change their number and a selection there moves.
-- Selection: ADR-012.
+- Selection: ADR-012. The status bar shows how many characters are selected and the size in columns × rows.
+- The widget shows any `Screen` (`set_model`). Besides the live one, it shows a frozen copy while the display is paused
+  (ADR-023), a snapshot from the sidebar (ADR-025), and the screen of a playback. Pause and snapshot are marked by the
+  colour of the margin and a banner above the terminal.
 
 ## 7. Commands
 
@@ -216,19 +224,23 @@ Three layers: **parser** (bytes to actions), **screen** (grid and state), **widg
   selects the first placeholder; Tab moves to the next one. A command with an unfilled placeholder is not sent.
 - **Alias resolution** is strict (ADR-006). Ctrl+Enter sends the line verbatim.
 - **A command in the catalog wins** over an alias of the same name.
-- **Completion** inserts the actual command, not the alias, so the input always shows what will be sent. With one
-  match
-  there is no popup. The history is searched after the catalog.
-- **Tab and Shift+Tab** put a suggestion into the input. **Enter** sends what the input shows and nothing else.
-  **Esc** closes the popup and restores the typed text.
-- **Quick add:** Ctrl+D, or the context menu of a history entry, adds the line to the catalog without a dialog. termy
-  can't know whether a command worked, so this stays the user's decision.
+- **Completion** of the first word inserts the actual command, not the alias, so the input always shows what will be
+  sent. The history is searched after the catalog. After the first word, the word at the cursor is completed from the
+  words that followed the same words before in the history and in the catalog (ADR-022). With one match there is no
+  popup.
+- **Tab, Shift+Tab, Up and Down** move through the suggestions and preview them in the input. **Enter** with the list
+  open takes the suggestion and closes the list; with the list closed it sends what the input shows. **Esc** closes the
+  popup and restores the typed text.
+- **Sidebar and history** share their clicks (ADR-021): left sends, right puts the command into the input. Disabled
+  commands are greyed out and never sent from there.
+- **Quick add:** Ctrl+D adds the line to the catalog without a dialog. termy can't know whether a command worked, so this
+  stays the user's decision.
 - **Ctrl+R** searches the history while typing. Enter takes a hit over, a second Enter sends it.
 - **History** is per project and stored in termy home, not in the project file (ADR-008). It stores what was sent, each
   time, with the time. Up and Down skip repetitions, search and suggestions show a command once. Histories of older versions
   have no times.
-- **Shortcuts** are shown in a one-line hint bar that depends on the focused widget, and in full with F1. F6 focuses
-  the input from anywhere.
+- **Shortcuts** of termy are fixed and listed in `ui/shortcuts.py`. A one-line hint bar shows those of the focused widget;
+  Help → Keyboard Shortcuts shows all, with the project's command shortcuts. Commands may only use F1 to F12 (ADR-024).
 
 ## 8. Project file (`.termy`)
 
@@ -240,7 +252,7 @@ One JSON file per project, with stable order and indentation, so it can be versi
   "version": 3,
   "id": "0b0f3c9e-6a0e-4a43-9a52-3d1f3f6c5a11",
   "name": "Motor ECU",
-  "terminal": { "cols": 80, "rows": 23, "scrollback": 2000, "encoding": "utf-8", "origin_mode": true },
+  "terminal": { "cols": 80, "rows": 23, "scrollback": 2000, "encoding": "utf-8", "origin_mode": false },
   "transport": "can",
   "tcp": {
     "host": "127.0.0.1", "port": 2323,
@@ -252,7 +264,8 @@ One JSON file per project, with stable order and indentation, so it can be versi
   },
   "line_ending": "CR",
   "commands": [
-    { "command": "motor start", "alias": "start", "category": "Motor" },
+    { "command": "motor start", "alias": "start", "category": "Motor", "shortcut": "F2", "shortcut_sends": true },
+    { "command": "motor reset", "enabled": false },
     { "command": "digital_in set <name> <value>" }
   ]
 }
@@ -274,6 +287,9 @@ One JSON file per project, with stable order and indentation, so it can be versi
 - **Save As** makes a project of its own, with a new id and therefore its own, empty history.
 - Commands are exported and imported as `termy-commands` JSON; a whole project can be imported, too.
 - Saving is atomic (temporary file plus `os.replace`).
+- `enabled`, `shortcut_sends` and `snapshots.in_sidebar` are written only when they differ from the default, so the
+  version stays 3 and older termy keeps them as unknown fields.
+- The CAN identifiers shown in bold are those loaded with the project. Saving doesn't change them.
 - `PCAN_USBBUS1` can mean another adapter after plugging in again. The adapter is found by `device_id` if that is unique
   among the connected ones, otherwise by `channel` (ADR-019).
 
@@ -323,6 +339,11 @@ termy, at most the last second is missing; an incomplete last line is left out w
 the first cell, RIS; at most every 100 ms), once the screen has been without new data for a time, and exactly at the end of a
 marker sequence. Automatic ones are left out if the screen is empty or unchanged. They are labelled with their reason, never
 as complete.
+
+**Snapshots outside recordings** (ADR-025): Take Snapshot always stores the screen as shown in
+`termy home\snapshots\<project id>\<YYYYMMDD-HHMMSS-ffffff>.json` (`termy-snapshot`, version 1, with time, reason, whether it
+is also in a recording, and the snapshot data). Automatic snapshots of a recording are stored there too, unless the project
+switches it off. The snapshot sidebar lists them, newest first; copied or saved, they become text or HTML.
 
 ## 10. Risks
 

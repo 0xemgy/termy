@@ -15,7 +15,7 @@ from termy.core.commands import Catalog, Command, resolve
 from termy.core.completion import suggest
 from termy.core.files import home
 from termy.core.history import Entry, History
-from termy.core.project import Project, ProjectError, ProjectFile, TcpConfig, load, to_data
+from termy.core.project import CanConfig, Project, ProjectError, ProjectFile, TcpConfig, load, to_data
 
 CATALOG = Catalog(
     [
@@ -125,6 +125,87 @@ def test_history_follows_the_catalog_without_repetitions() -> None:
 
 def test_what_is_typed_already_is_not_suggested() -> None:
     assert names("version") == []
+
+
+def test_disabled_commands_are_neither_suggested_nor_resolved() -> None:
+    catalog = Catalog([Command("motor start", "start", enabled=False), Command("motor stop", "stop")])
+    assert [s.name for s in suggest("mot", catalog)] == ["stop"]
+    assert resolve("start", catalog) == "start", "sent as typed"
+    assert resolve("motor start", catalog) == "motor start"
+
+
+# Newest last, as the history stores them.
+SENT = [
+    "dio set led_status 1",
+    "dio set led_error 0",
+    "dio set fan_enable true",
+    "can filter 250000",
+    "can filter 500000",
+]
+
+
+def words(typed: str, sent: list[str] = SENT, catalog: Catalog | None = None) -> list[tuple[str, str]]:
+    found = suggest(typed, catalog or Catalog(), list(reversed(sent)))
+    return [(s.name, s.text) for s in found if s.word]
+
+
+def test_argument_names_are_learned_from_the_history() -> None:
+    assert words("dio set l") == [
+        ("led_error", "dio set led_error "),
+        ("led_status", "dio set led_status "),
+    ], "newest first; only words that start with what is typed"
+
+
+def test_values_belong_to_their_command_and_field() -> None:
+    assert words("dio set led_status ") == [("1", "dio set led_status 1")]
+    assert words("dio set led_error ") == [("0", "dio set led_error 0")]
+    assert [n for n, _ in words("can filter ")] == ["500000", "250000"]
+
+
+def test_a_complete_word_offers_what_followed_it() -> None:
+    assert [t for _, t in words("can filter")] == ["can filter 500000", "can filter 250000"]
+
+
+def test_case_is_ignored_but_the_learned_word_is_inserted() -> None:
+    assert words("DIO SET LED_S") == [("led_status", "DIO SET led_status ")]
+
+
+def test_nothing_is_invented() -> None:
+    assert words("dio get l") == []
+    assert words("dio set x") == []
+    assert words("dio set led_status 1 ") == [], "nothing ever followed"
+    assert words("dio set l", sent=[]) == []
+
+
+def test_different_numbers_of_arguments_and_no_trailing_space_at_the_end() -> None:
+    sent = ["io read 3", "io read 3 raw", "io reset"]
+    assert words("io re", sent) == [("reset", "io reset"), ("read", "io read ")]
+    assert words("io read 3", sent) == [("raw", "io read 3 raw")]
+
+
+def test_repetitions_count_once_and_the_newest_first() -> None:
+    sent = ["x mode a", "x mode b", "x mode a"]
+    assert [n for n, _ in words("x mode ", sent)] == ["a", "b"]
+
+
+def test_catalog_commands_teach_words_but_not_placeholders() -> None:
+    catalog = Catalog([Command("pump on fast"), Command("pump <speed>"), Command("pump off", enabled=False)])
+    assert words("pump ", [], catalog) == [("on", "pump on ")]
+
+
+def test_text_after_the_cursor_stays() -> None:
+    found = suggest("dio set l 1", Catalog(), list(reversed(SENT)), cursor=len("dio set l"))
+    assert [(s.text, s.cursor) for s in found] == [
+        ("dio set led_error 1", len("dio set led_error")),
+        ("dio set led_status 1", len("dio set led_status")),
+    ]
+
+
+def test_without_a_word_whole_commands_are_suggested_as_before() -> None:
+    assert [s.text for s in suggest("set led", Catalog(), list(reversed(SENT)))] == [
+        "dio set led_error 0",
+        "dio set led_status 1",
+    ]
 
 
 # ---------------------------------------------------------------------- history
@@ -271,6 +352,46 @@ def test_missing_fields_get_defaults(tmp_path: Path) -> None:
     assert file.problems == []
     assert (p.name, p.terminal.cols, p.terminal.rows) == ("bench", 80, 23)
     assert (p.transport, p.can.bitrate, p.line_ending, p.local_echo) == ("can", 250_000, "CR", False)
+    assert p.terminal.origin_mode is False, "off by default, also in older files (user, 2026-12-03)"
+
+
+def test_enabled_and_shortcut_sends_are_written_only_when_set(tmp_path: Path) -> None:
+    project = Project("p")
+    for command in (
+        Command("plain"),
+        Command("off", enabled=False),
+        Command("sends", shortcut="F1", shortcut_sends=True),
+        Command("loads", shortcut="F2", shortcut_sends=False),
+    ):
+        project.commands.add(command)
+    file = ProjectFile(tmp_path / "p.termy", project)
+    file.save()
+    written = json.loads(file.path.read_text(encoding="utf-8"))["commands"]
+    assert written == [
+        {"command": "plain"},
+        {"command": "off", "enabled": False},
+        {"command": "sends", "shortcut": "F1", "shortcut_sends": True},
+        {"command": "loads", "shortcut": "F2", "shortcut_sends": False},
+    ]
+    assert list(load(file.path).project.commands) == list(project.commands)
+
+
+def test_invalid_command_flags_are_named(tmp_path: Path) -> None:
+    data = {"schema": "termy-project", "version": 3, "commands": [{"command": "a", "enabled": "no"}]}
+    file = load(write(tmp_path / "a.termy", data))
+    assert file.problems == ['commands[0].enabled: "no" is not valid']
+    assert next(iter(file.project.commands)).enabled
+
+
+def test_the_can_settings_as_loaded_stay_when_saving(tmp_path: Path) -> None:
+    file = ProjectFile(tmp_path / "p.termy", Project("p"))
+    assert file.loaded_can == CanConfig()
+    file.save()
+    loaded = load(file.path)
+    loaded.project.can = CanConfig(tx_id=0x123)
+    loaded.save()
+    assert loaded.loaded_can == CanConfig(), "saving doesn't change it"
+    assert load(file.path).loaded_can == CanConfig(tx_id=0x123)
 
 
 def test_invalid_values_are_named_and_the_original_is_backed_up(tmp_path: Path) -> None:

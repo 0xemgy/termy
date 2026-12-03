@@ -34,7 +34,7 @@ class TerminalConfig:
     rows: int = 23
     scrollback: int = 2000
     encoding: str = "utf-8"
-    origin_mode: bool = True  # False: the device's origin mode (DECOM) is ignored
+    origin_mode: bool = False  # False: the device's origin mode (DECOM) is ignored
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -84,6 +84,7 @@ class SnapshotConfig:
     on_clear: bool = True
     idle_ms: int = 1000  # 0: not
     marker: str = ""  # with escapes, e.g. ESC as \x1b; empty: none
+    in_sidebar: bool = True  # automatic ones are also listed in the snapshot sidebar
     extra: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -115,6 +116,12 @@ class ProjectFile:
     problems: list[str] = field(default_factory=list)
     read_only: bool = False
     keep_backup: bool = False  # the file differs from what would be written: save it as .bak first
+    # The CAN settings as the project was loaded or created. Saving doesn't change them (user, 2026-12-03).
+    loaded_can: CanConfig | None = None
+
+    def __post_init__(self) -> None:
+        if self.loaded_can is None:
+            self.loaded_can = self.project.can
 
     def save(self) -> None:
         if self.read_only:
@@ -309,8 +316,10 @@ def _catalog(r: _Reader) -> Catalog:
 
 def _add_command(catalog: Catalog, r: _Reader) -> None:
     fields = [r.get(key, "") for key in _COMMAND_FIELDS]
+    enabled = r.get("enabled", True)
+    sends = r.get("shortcut_sends", False) if "shortcut_sends" in r.rest else None
     try:
-        catalog.add(Command(*fields, extra=r.rest))
+        catalog.add(Command(*fields, extra=r.rest, enabled=enabled, shortcut_sends=sends))
     except ValueError as e:
         r.problem("command", str(e))
 
@@ -320,6 +329,7 @@ def _snapshots(r: _Reader) -> SnapshotConfig:
         on_clear=r.get("on_clear", True),
         idle_ms=r.get("idle_ms", 1000, lambda v: 0 <= v <= 3_600_000),
         marker=r.get("marker", "", _is_marker),
+        in_sidebar=r.get("in_sidebar", True),
         extra=r.rest,
     )
 
@@ -394,7 +404,7 @@ def to_data(p: Project) -> dict[str, Any]:
         "can": _can_data(p.can),
         "line_ending": p.line_ending,
         **({"local_echo": True} if p.local_echo else {}),
-        **({"snapshots": _without_extra(p.snapshots)} if p.snapshots != SnapshotConfig() else {}),
+        **({"snapshots": _snapshots_data(p.snapshots)} if p.snapshots != SnapshotConfig() else {}),
         "commands": [_command_data(c) for c in p.commands],
         **p.extra,
     }
@@ -409,9 +419,22 @@ def _can_data(c: CanConfig) -> dict[str, Any]:
 
 def _command_data(c: Command) -> dict[str, Any]:
     fields = {k: getattr(c, k) for k in _COMMAND_FIELDS}
-    return {k: v for k, v in fields.items() if v} | c.extra
+    # Written only when they differ from the default, so that older versions see nothing new.
+    flags = {
+        **({"enabled": False} if not c.enabled else {}),
+        **({"shortcut_sends": c.shortcut_sends} if c.shortcut_sends is not None else {}),
+    }
+    return {k: v for k, v in fields.items() if v} | flags | c.extra
 
 
 def _without_extra(config: TerminalConfig | TcpConfig | CanConfig | SnapshotConfig) -> dict[str, Any]:
     data = dict(vars(config))
     return data | data.pop("extra")
+
+
+def _snapshots_data(config: SnapshotConfig) -> dict[str, Any]:
+    """`in_sidebar` only when it is off, so files stay as older termy wrote them."""
+    data = _without_extra(config)
+    if config.in_sidebar:
+        del data["in_sidebar"]
+    return data

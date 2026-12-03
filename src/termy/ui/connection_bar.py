@@ -101,7 +101,7 @@ class ConnectionBar(QToolBar):
         tip = (
             f"CAN identifier {of}, hexadecimal: 600 and 0x600 are the same.\n"
             "Standard up to 0x7FF, extended up to 0x1FFFFFFF; above 0x7FF it is extended by itself.\n"
-            "Up and Down: identifiers used before. Tab: those that match. Bold: stored in the project."
+            "Up and Down: identifiers used before. Tab: those that match. Bold: as loaded with the project."
         )
         box.setToolTip(tip)
         extended = QCheckBox("ext")
@@ -167,7 +167,7 @@ class ConnectionBar(QToolBar):
         box.mark_shown(entry, extended.isChecked())
 
     def mark_stored(self, config: CanConfig) -> None:
-        """The identifiers that are stored in the project."""
+        """The identifiers to show in bold: those loaded with the project."""
         self.tx_id.set_stored(_entry(config.tx_id, config.tx_extended))
         self.rx_id.set_stored(_entry(config.rx_id, config.rx_extended))
         self._show_stored(self.tx_id, self.tx_extended)

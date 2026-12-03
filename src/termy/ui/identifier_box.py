@@ -11,7 +11,7 @@ class IdentifierBox(QComboBox):
     """Entries look like "0x600" or "0x18DA10F1 ext", newest first.
 
     Up and Down go through all of them and back to what was typed, Tab through those that match it, as in the
-    command line. The one stored in the project is bold.
+    command line. The one loaded with the project is bold.
     """
 
     chosen = Signal(str)  # an entry, or what was typed before, to be shown
@@ -65,7 +65,7 @@ class IdentifierBox(QComboBox):
                 bold = QFont(self.font())
                 bold.setBold(True)
                 self.setItemData(i, bold, Qt.ItemDataRole.FontRole)
-                self.setItemData(i, "Stored in the project", Qt.ItemDataRole.ToolTipRole)
+                self.setItemData(i, "As loaded with the project", Qt.ItemDataRole.ToolTipRole)
         self.setCurrentIndex(-1)
         self.setEditText(text)
         self._end()

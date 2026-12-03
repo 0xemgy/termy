@@ -380,14 +380,14 @@ def record(window: MainWindow) -> Path:
 
 def test_actions_and_indicator_follow_the_state(window: MainWindow) -> None:
     start, pause, stop = window._start_action, window._pause_action, window._stop_action
-    assert enabled(start, pause, stop, window._snapshot_action) == [True, False, False, False]
+    assert enabled(start, pause, stop, window._snapshot_action) == [True, False, False, True], "always"
     start.trigger()
     assert enabled(start, pause, stop, window._snapshot_action) == [False, True, True, True]
     assert "REC 00:00" in window._recording_label.text()
     pause.trigger()
     assert pause.text() == "&Resume"
     assert "❚❚" in window._recording_label.text()
-    assert not window._snapshot_action.isEnabled()
+    assert window._snapshot_action.isEnabled(), "taken without the recording"
     pause.trigger()
     stop.trigger()
     assert window._recording_label.text() == ""

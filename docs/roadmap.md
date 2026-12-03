@@ -85,22 +85,64 @@ and CAN, and by a property test.
 - ☑ Copy as HTML; sending single control characters (e.g. Ctrl+C) from the menu.
 - ◐ Windows program (ADR-020): built and tried over TCP on the development PC. Open: CAN, and a PC without Python.
 
+## Phase 8 — Fourth feedback round ◐
+Decisions of the user, 2026-12-03 (D3–D12 of that session):
+- Origin mode is off by default; files without the field get the new default, no migration.
+- A CAN identifier is bold if it is the one loaded with the project. Autosave stays; saving doesn't change which one is
+  bold.
+- Sidebar with the commands: a left click sends, a right click puts the command into the input; the same in the history.
+  Commands can be disabled. Only "Manage Commands…" as a configuration entry. Minimize to a narrow rail.
+- Sending single control characters is removed.
+- Send or insert by shortcut is set per command. Command shortcuts are F1–F12 only; termy itself uses no F-key, and
+  the overview and "Go to Input" have no shortcut.
+- The history scrolls; completion learns words and values from the history; Enter accepts an open suggestion.
+- Display pause; snapshots without recording; selection count and size in the status bar.
+- Snapshot sidebar (D14–D18): a snapshot is shown full size in the terminal; snapshots are stored with their colours per
+  project and kept until deleted (instead of a text file); copied and saved as text or HTML only; automatic snapshots of
+  recordings are listed with a filter, and a project can switch that off; a dock of its own, tabbed with the commands.
+- The Windows program is unzipped before it is started; documented in the README, no installer (D13).
+- Menus: File, Edit, View (with Settings), Tools, Help.
+- The bus load graph is only in the popup; the status bar shows the load as text.
+
+Steps:
+- ☑ Origin default, control characters removed
+- ☑ Bold identifier as loaded
+- ☑ Sidebar and shared click semantics, disabled commands, shortcut per command
+- ☑ History strip scrolls, sends and inserts
+- ☑ Completion learned from the history
+- ☑ Menus and shortcut registry
+- ☑ Bus load graph only in the popup
+- ☑ Display pause
+- ☑ Snapshots without recording, snapshot sidebar and store
+- ☑ Status bar: selection and size
+- ☑ ADRs 021–025, architecture, README
+- ☐ Tried by the user with the demo device and the real device
+
+Not verified yet: nothing of this phase has run on a PCAN adapter or the real device; the Windows program was not
+rebuilt.
+
+**Exit:** all of it works with the demo device; the user has tried it on the real device.
+
 ## Later, on demand
 - Configurable ANSI colours, ISO-TP framing, CAN FD, serial port, alternate screen, typing directly into the terminal,
-  hex input, typed parameter completion, heuristic refresh detection.
+  hex input, typed parameter completion, heuristic refresh detection, block (rectangular) selection, PCAN nets through
+  CanApi2.dll (ADR-003 would be superseded; signatures, 64-bit and bus-off handling in a shared net are open).
 
 ---
 
 ## Open questions
-1. **Misplaced row on the real device** (user, 2026-12-02): solved with the project setting "Origin mode" off. The device
-   sends `CSI ?6h` (9 times) and `CSI ?6l` (2 times), and addresses the whole screen while origin mode is on for termy. Why
-   another terminal shows it correctly is not known; DECRC restoring origin mode, which some may not do, is a guess. To find
-   out: a recording from before connecting, and the name of that terminal. "ESC 1" was not seen again.
-2. **PCAN nets through CanApi2.dll** (user, 2026-12-02): nice to have. The user's nets are shared with PCAN-View,
-   PCAN-Explorer and custom tools. Possible in principle with ctypes, next to `PcanDevice`; ADR-003 would be superseded.
-   The user has the DLL and may look for its header; without it the signatures are not known. Also open: 64-bit or not, and
-   what replaces reopening the channel. In a net the hardware belongs to several programs, so discarding and bus-off reset
-   (ADR-017) can't work the same way.
+None.
+
+## Resolved (user, 2026-12-03)
+- **Misplaced row on the real device:** solved with "Origin mode" off, which is now the default. The device sends
+  `CSI ?6h` and `CSI ?6l` and addresses the whole screen while origin mode is on; why another terminal shows it correctly
+  stays unexplained (not pursued).
+- **PCAN nets:** not now; under "Later, on demand".
+- **Starting the Windows program:** unzip first, documented in the README; no installer (ADR-020).
+- **Snapshot sidebar:** built as designed (ADR-025), see phase 8.
+- **Snapshots per project:** the sidebar lists only the open project's snapshots, stored by project id (D19).
+- **Names of snapshot files:** stored as `snapshots\<project id>\<YYYYMMDD-HHMMSS-ffffff>.json`; suggested name
+  when saving `<project>_<YYYYMMDD-HHMMSS>.txt` or `.html`, project first as for recordings (D20).
 
 ## Resolved (user, 2026-12-02)
 - **CAN framing:** plain payload bytes, up to 8 per frame, without padding; configurable RX/TX IDs, also extended

@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QAction, QColor, QContextMenuEvent
+from PySide6.QtWidgets import QMenu, QTreeWidgetItem
 from pytestqt.qtbot import QtBot
 
 from termy.core.commands import Catalog, Command
@@ -231,7 +232,7 @@ def test_manager_duplicates_and_deletes(qtbot: QtBot) -> None:
         (("b", "x"), "already in use"),
         (("", "alias"), "empty"),
         (("b", "two words"), "not one word"),
-        (("b", "", "", "", "Ctrl+R"), "used by termy"),
+        (("b", "", "", "", "Ctrl+R"), "only F1 to F12"),
         (("b", "", "", "", "F9"), "used twice"),
         (("b", "", "", "", "nonsense"), "not a shortcut"),
     ],
@@ -246,14 +247,39 @@ def test_manager_explains_what_is_wrong(qtbot: QtBot, row: tuple[str, ...], prob
     assert len(manager.catalog) == 1
 
 
-@pytest.mark.parametrize("text", ["Ctrl+1", "F9", "Ctrl+Shift+M", "Alt+S"])
+@pytest.mark.parametrize("text", ["F1", "F9", "F12", "f5"])
 def test_usable_shortcuts(text: str) -> None:
     assert shortcut_problem(text, set()) == ""
 
 
-@pytest.mark.parametrize("text", ["M", "Space", "F1", "Ctrl+C", "", "Ctrl+S"])
+@pytest.mark.parametrize("text", ["M", "Space", "Ctrl+1", "Ctrl+C", "", "Ctrl+S", "Shift+F1", "F13", "Alt+S"])
 def test_unusable_shortcuts(text: str) -> None:
+    """Only F1 to F12, as in the tool termy replaces (user, 2026-12-03)."""
     assert shortcut_problem(text, set())
+
+
+def test_manager_enables_and_sets_what_the_shortcut_does(qtbot: QtBot) -> None:
+    manager = manager_for(
+        qtbot, Command("a", shortcut="F1"), Command("b", enabled=False, shortcut_sends=True)
+    )
+    assert [manager.is_enabled(0), manager.is_enabled(1)] == [True, False]
+    assert [manager.choice(0).currentData(), manager.choice(1).currentData()] == [None, True]
+    manager.set_enabled(0, False)
+    manager.choice(0).setCurrentIndex(manager.choice(0).findData(False))
+    manager.add()
+    set_row(manager, 2, "c")
+    assert manager.is_enabled(2), "a new command is enabled"
+    assert manager.choice(2).currentData() is None, "and does what the settings say"
+    manager.table.clearSelection()
+    manager.table.selectRow(1)
+    manager.duplicate()
+    manager.accept()
+    assert [(c.command, c.enabled, c.shortcut_sends) for c in manager.catalog] == [
+        ("a", False, False),
+        ("b", False, True),
+        ("b (copy)", False, None),
+        ("c", True, None),
+    ]
 
 
 def test_manager_search(qtbot: QtBot) -> None:
@@ -283,37 +309,103 @@ def test_changed_commands_are_saved_and_used(window: MainWindow, qtbot: QtBot) -
     qtbot.waitUntil(lambda: line.text() == "page main")
 
 
-def test_browser(qtbot: QtBot) -> None:
-    browser = CommandBrowser()
-    qtbot.addWidget(browser)
-    catalog = Catalog([Command("motor start", "start", "Start it", "Motor", "Ctrl+1"), Command("version")])
-    browser.set_source(lambda: catalog)
-    browser.set_recent(["help"])
+class Browser:
+    def __init__(self, qtbot: QtBot, catalog: Catalog) -> None:
+        self.qtbot = qtbot
+        self.browser = CommandBrowser()
+        qtbot.addWidget(self.browser)
+        self.browser.set_source(lambda: catalog)
+        self.browser.show()
+        qtbot.waitExposed(self.browser)
+        self.sent: list[str] = []
+        self.loaded: list[str] = []
+        self.browser.send_requested.connect(self.sent.append)
+        self.browser.loaded.connect(self.loaded.append)
 
-    def shown() -> dict[str, list[str]]:
-        top = [browser.tree.topLevelItem(i) for i in range(browser.tree.topLevelItemCount())]
+    def shown(self) -> dict[str, list[str]]:
+        tree = self.browser.tree
+        top = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
         children = {t.text(0): [t.child(i) for i in range(t.childCount())] for t in top if t}
         return {title: [c.text(0) for c in items if c] for title, items in children.items()}
 
-    assert shown() == {"Recently used": ["help"], "Motor": ["start"], "Other": ["version"]}
-    browser.search.setText("START")
-    assert shown() == {"Motor": ["start"]}
-    group = browser.tree.topLevelItem(0)
-    assert group is not None
-    with qtbot.waitSignal(browser.loaded) as blocker:
-        browser.tree.itemActivated.emit(group.child(0), 0)
-    assert blocker.args == ["motor start"]
-    item = group.child(0)
-    assert item is not None
-    assert [item.text(i) for i in range(4)] == ["start", "▶ Send", "Ctrl+1", "Start it"]
-    sent: list[str] = []
-    browser.send_requested.connect(sent.append)
-    for column in range(4):
-        browser.tree.itemClicked.emit(item, column)
-    browser.tree.itemClicked.emit(group, 1)
-    assert sent == ["motor start"], "only Send sends"
-    with qtbot.assertNotEmitted(browser.loaded):
-        browser.tree.itemActivated.emit(item, 1)
+    def item(self, group: int, row: int) -> QTreeWidgetItem:
+        top = self.browser.tree.topLevelItem(group)
+        assert top is not None
+        item = top.child(row) if row >= 0 else top
+        assert item is not None
+        return item
+
+    def click(self, item: QTreeWidgetItem, button: Qt.MouseButton = Qt.MouseButton.LeftButton) -> None:
+        tree = self.browser.tree
+        self.qtbot.mouseClick(tree.viewport(), button, pos=tree.visualItemRect(item).center())
+
+
+CATALOG = Catalog(
+    [
+        Command("motor start", "start", "Start it", "Motor", "F1"),
+        Command("motor stop", "stop", category="Motor", enabled=False),
+        Command("version"),
+    ]
+)
+
+
+def test_browser_groups_and_searches(qtbot: QtBot) -> None:
+    b = Browser(qtbot, CATALOG)
+    assert b.shown() == {"Motor": ["start", "stop"], "Other": ["version"]}, "no history in the sidebar"
+    assert [b.item(0, 0).text(i) for i in range(3)] == ["start", "F1", "Start it"]
+    b.browser.search.setText("START")
+    assert b.shown() == {"Motor": ["start"]}
+
+
+def test_browser_left_click_sends_right_click_inserts(qtbot: QtBot) -> None:
+    b = Browser(qtbot, CATALOG)
+    b.click(b.item(0, 0))
+    b.click(b.item(1, 0), Qt.MouseButton.RightButton)
+    b.click(b.item(0, -1))
+    assert (b.sent, b.loaded) == (["motor start"], ["version"]), "a group sends nothing"
+
+
+def test_browser_double_click_sends_once(qtbot: QtBot) -> None:
+    b = Browser(qtbot, CATALOG)
+    tree, point = b.browser.tree, b.browser.tree.visualItemRect(b.item(1, 0)).center()
+    qtbot.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    qtbot.mouseDClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    qtbot.mouseRelease(tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    assert b.sent == ["version"]
+
+
+def test_browser_keys(qtbot: QtBot) -> None:
+    b = Browser(qtbot, CATALOG)
+    tree = b.browser.tree
+    tree.setFocus()
+    tree.setCurrentItem(b.item(1, 0))
+    qtbot.keyClick(tree, Qt.Key.Key_Return)
+    qtbot.keyClick(tree, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+    assert (b.sent, b.loaded) == (["version"], ["version"])
+
+
+def test_a_disabled_command_does_nothing_and_looks_so(qtbot: QtBot) -> None:
+    b = Browser(qtbot, CATALOG)
+    stop = b.item(0, 1)
+    b.click(stop)
+    b.click(stop, Qt.MouseButton.RightButton)
+    assert (b.sent, b.loaded) == ([], [])
+    assert stop.foreground(0).color() != b.item(0, 0).foreground(0).color()
+    assert "Disabled" in stop.toolTip(0)
+
+
+def test_browser_has_no_context_menu(qtbot: QtBot) -> None:
+    b = Browser(qtbot, CATALOG)
+    event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint(5, 5))
+    b.browser.tree.contextMenuEvent(event)
+    assert event.isAccepted()
+
+
+def test_browser_opens_the_manager(window: MainWindow, monkeypatch: pytest.MonkeyPatch) -> None:
+    opened: list[str] = []
+    monkeypatch.setattr(CommandManager, "exec", lambda self: opened.append(self.windowTitle()) or 0)
+    window.browser.manage_button.click()
+    assert opened == ["Commands of Bench"]
 
 
 def test_sidebar_sends_and_keeps_what_is_typed(window: MainWindow) -> None:
@@ -329,29 +421,21 @@ def test_sidebar_sends_and_keeps_what_is_typed(window: MainWindow) -> None:
     assert window.command_panel.input.text() == "set <name>"
 
 
-def test_recently_used_commands_do_not_move_when_one_is_sent_from_the_sidebar(window: MainWindow) -> None:
-    window.controller.connect_to(Loopback())
-    for command in ("a", "b", "c"):
-        window._on_submitted(command)
-
-    def recent() -> list[str]:
-        group = window.browser.tree.topLevelItem(0)
-        assert group is not None and group.text(0) == "Recently used"
-        items = [group.child(i) for i in range(group.childCount())]
-        return [item.text(0) for item in items if item]
-
-    assert recent() == ["c", "b", "a"]
-    window.browser.send_requested.emit("a")
-    assert recent() == ["c", "b", "a"]
-    window._on_submitted("d")
-    assert recent() == ["d", "a", "c", "b"]
+def test_the_history_sends_through_the_same_path(window: MainWindow) -> None:
+    transport = Loopback()
+    window.controller.connect_to(transport)
+    window.command_panel.input.setText("unfinished")
+    window.command_panel.strip.send_requested.emit("motor start")
+    window.command_panel.strip.send_requested.emit("set <name>")
+    assert transport.sent == b"motor start\r"
+    assert window.command_panel.input.text() == "set <name>", "placeholders have to be filled in"
 
 
 def test_a_shortcut_loads_or_sends_as_set(window: MainWindow) -> None:
     transport = Loopback()
     window.controller.connect_to(transport)
-    window.project.commands.add(Command("stop", shortcut="Ctrl+1"))
-    window.project.commands.add(Command("set <x>", shortcut="Ctrl+2"))
+    window.project.commands.add(Command("stop", shortcut="F1"))
+    window.project.commands.add(Command("set <x>", shortcut="F2"))
     window._show_commands()
     stop, placeholder = window._shortcuts
     assert not stop.autoRepeat()
@@ -364,6 +448,39 @@ def test_a_shortcut_loads_or_sends_as_set(window: MainWindow) -> None:
     placeholder.activated.emit()
     assert (window.command_panel.input.text(), transport.sent) == ("set <x>", b"stop\r")
     assert Settings().appearance.shortcut_sends == 1
+
+
+def test_a_command_can_override_what_its_shortcut_does(window: MainWindow) -> None:
+    transport = Loopback()
+    window.controller.connect_to(transport)
+    window.set_commands(
+        Catalog(
+            [
+                Command("sends", shortcut="F3", shortcut_sends=True),
+                Command("loads", shortcut="F4", shortcut_sends=False),
+                Command("off", shortcut="F5", enabled=False),
+            ]
+        )
+    )
+    assert len(window._shortcuts) == 2, "a disabled command has no shortcut"
+    sends, loads = window._shortcuts
+    for setting in (0, 1):
+        window._change_appearance(shortcut_sends=setting)
+        window.command_panel.input.clear()
+        sends.activated.emit()
+        loads.activated.emit()
+        assert window.command_panel.input.text() == "loads"
+    assert transport.sent == b"sends\rsends\r"
+
+
+def test_shortcuts_that_can_not_be_used_are_reported(window: MainWindow) -> None:
+    window.set_commands(Catalog([Command("a", shortcut="Ctrl+1"), Command("b", shortcut="F9")]))
+    assert len(window._shortcuts) == 1
+    assert (
+        "Shortcuts not used: a: Ctrl+1 can't be used: only F1 to F12" in window.command_panel.feedback.text()
+    )
+    kept = load(window.file.path).project.commands.by_command("a")
+    assert kept is not None and kept.shortcut == "Ctrl+1", "kept in the file"
 
 
 def test_sidebar_without_connection_explains(window: MainWindow) -> None:
@@ -385,6 +502,71 @@ def test_the_command_line_stays_at_the_bottom_without_gaps(window: MainWindow, q
         assert panel.height() == panel.sizeHint().height()
         assert window.terminal.geometry().bottom() + 1 == panel.geometry().top()
         assert panel.input.geometry().top() - panel.strip.geometry().bottom() < 12
+
+
+def test_sidebar_minimizes_to_a_rail_and_comes_back(window: MainWindow, qtbot: QtBot) -> None:
+    sidebar, snapshots = window.sidebar, window.snapshot_sidebar
+    assert sidebar.isVisible() and not sidebar.minimized
+    sidebar.minimize_button.click()
+    assert sidebar.minimized and snapshots.minimized, "tabbed sidebars share the column"
+    assert window._minimize_action.isChecked()
+    qtbot.waitUntil(lambda: sidebar.width() < 60)
+    assert sidebar.rail.isVisible() and not sidebar.content.isVisible()
+    qtbot.mouseClick(sidebar.rail, Qt.MouseButton.LeftButton)
+    assert not sidebar.minimized and not snapshots.minimized
+    assert not window._minimize_action.isChecked()
+    qtbot.waitUntil(lambda: sidebar.width() > 150)
+    assert sidebar.content.isVisible()
+
+
+def test_a_tab_of_a_minimized_group_restores_it(window: MainWindow) -> None:
+    window._minimize_action.trigger()
+    assert all(s.minimized for s in window.sidebars)
+    window.tabifiedDockWidgetActivated.emit(window.snapshot_sidebar)
+    assert not any(s.minimized for s in window.sidebars)
+
+
+def test_the_menu_minimizes_all_sidebars(window: MainWindow) -> None:
+    window.removeDockWidget(window.snapshot_sidebar)
+    window.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, window.snapshot_sidebar)
+    window.snapshot_sidebar.show()
+    window.sidebar.set_minimized(True)
+    assert not window.snapshot_sidebar.minimized and not window._minimize_action.isChecked()
+    window._minimize_action.trigger()
+    assert all(s.minimized for s in window.sidebars) and window._minimize_action.isChecked()
+    window._minimize_action.trigger()
+    assert not any(s.minimized for s in window.sidebars)
+
+
+def test_sidebar_hides_and_its_state_survives(window: MainWindow, qtbot: QtBot) -> None:
+    window.sidebar.set_minimized(True)
+    window.close()
+    again = MainWindow()
+    qtbot.addWidget(again)
+    again.show()
+    assert again.sidebar.minimized
+    action = again.sidebar.toggleViewAction()
+    assert action.shortcut().toString() == "Ctrl+B"
+    action.trigger()
+    assert not again.sidebar.isVisible(), "hidden completely"
+    action.trigger()
+    assert again.sidebar.isVisible() and again.sidebar.minimized
+    again.close()
+
+
+def test_menus(window: MainWindow) -> None:
+    found = (a.menu() for a in window.menuBar().actions())
+    menus = {m.title().replace("&", ""): m for m in found if isinstance(m, QMenu)}
+    assert list(menus) == ["File", "Edit", "View", "Tools", "Help"]
+
+    def texts(name: str) -> list[str]:
+        return [a.text().replace("&", "").split("\t")[0] for a in menus[name].actions() if a.text()]
+
+    assert "Settings…" in texts("View") and "Settings…" not in texts("File")
+    assert "Project Settings…" in texts("File")
+    assert {"Start Recording", "Take Snapshot", "Manage Commands…"} <= set(texts("Tools"))
+    keys = {a.shortcut().toString() for a in window.findChildren(QAction)}
+    assert not keys & {f"F{n}" for n in range(1, 13)}, "F1 to F12 belong to the commands"
 
 
 def test_browser_loads_into_the_input(window: MainWindow) -> None:
@@ -429,7 +611,8 @@ def test_appearance_is_applied(window: MainWindow) -> None:
     for command in ("a", "b", "c"):
         window.command_panel.input.history.add(command)
     window.command_panel.strip.show_entries(window.command_panel.input.history.entries)
-    assert window.command_panel.strip.shown == ["b", "c"]
+    assert window.command_panel.strip.shown == ["a", "b", "c"], "all of them; two rows are visible"
+    assert window.command_panel.strip.verticalScrollBar().maximum() > 0
 
 
 @pytest.mark.parametrize(
@@ -569,17 +752,17 @@ def test_unsupported_sequences_can_be_copied(
 
 
 def test_origin_mode_is_a_project_setting(window: MainWindow, qtbot: QtBot) -> None:
-    assert not window._screen.ignore_origin
+    assert window._screen.ignore_origin, "off by default (user, 2026-12-03)"
     dialog = ProjectDialog(window.project)
     qtbot.addWidget(dialog)
-    dialog.origin_mode.setChecked(False)
+    dialog.origin_mode.setChecked(True)
     dialog.apply_to(window.project)
     window.save_project()
     window._show_project()
-    assert window._screen.ignore_origin
-    assert load(window.file.path).project.terminal.origin_mode is False
+    assert not window._screen.ignore_origin
+    assert load(window.file.path).project.terminal.origin_mode is True
     dialog.defaults_button.click()
-    assert dialog.origin_mode.isChecked()
+    assert not dialog.origin_mode.isChecked()
 
 
 def test_the_terminal_asks_for_room_for_all_rows(window: MainWindow) -> None:
