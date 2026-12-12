@@ -14,8 +14,8 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
+from termy.core.project import TcpConfig
 from termy.transport.base import State
-from termy.ui import connection_bar
 from termy.ui.main_window import MainWindow
 
 DEMO = Path(__file__).parent.parent / "tools" / "demo_device.py"
@@ -39,8 +39,8 @@ class Window:
         self.qtbot = qtbot
         self.window = MainWindow(project_path=project)
         qtbot.addWidget(self.window)
-        self.window.connection.select("tcp")
-        self.window.connection.port.setValue(port)
+        self.window.project.transport = "tcp"
+        self.window.project.tcp = TcpConfig("127.0.0.1", port)
         self.window.show()
         self.input = self.window.command_panel.input
         self.feedback = self.window.command_panel.feedback
@@ -50,7 +50,7 @@ class Window:
         return "\n".join(self.window._screen.text)
 
     def connect(self) -> None:
-        self.qtbot.mouseClick(self.window.connection.connect_button, Qt.MouseButton.LeftButton)
+        self.window.connect_action.trigger()
         self.qtbot.waitUntil(lambda: self.window.controller.state is State.CONNECTED)
         self.qtbot.waitUntil(lambda: "Temperature" in self.text)
 
@@ -61,7 +61,6 @@ class Window:
 
 @pytest.fixture
 def window(qtbot: QtBot, demo_port: int, monkeypatch: pytest.MonkeyPatch) -> Iterator[Window]:
-    monkeypatch.setattr(connection_bar, "list_channels", lambda: [])
     window = Window(qtbot, demo_port)
     yield window
     window.window.close()
@@ -141,16 +140,20 @@ def test_no_control_characters_are_offered(window: Window) -> None:
 
 def test_disconnect_and_connect_again(window: Window) -> None:
     window.connect()
-    window.qtbot.mouseClick(window.window.connection.connect_button, Qt.MouseButton.LeftButton)
+    window.window.disconnect_action.trigger()
     assert window.window.controller.state is State.DISCONNECTED
-    assert window.window.connection.connect_button.text() == "Connect"
+    assert window.window.connect_action.isEnabled()
+    assert not window.window.disconnect_action.isEnabled()
     window.connect()
 
 
 def test_invalid_host_is_explained(window: Window) -> None:
-    window.window.connection.host.setText(" ")
-    window.window.connection.connect_button.click()
-    assert "host" in window.feedback.text()
+    dialog = window.window.connection_dialog()
+    window.qtbot.addWidget(dialog)
+    dialog.host.setText(" ")
+    dialog.ok_button.click()
+    assert "host" in dialog.error.text()
+    assert dialog.result() == 0
 
 
 # ---------------------------------------------------------------------- project
@@ -159,7 +162,6 @@ def test_invalid_host_is_explained(window: Window) -> None:
 def test_quick_add_history_and_connection_survive_a_restart(
     qtbot: QtBot, demo_port: int, monkeypatch: pytest.MonkeyPatch, termy_home: Path
 ) -> None:
-    monkeypatch.setattr(connection_bar, "list_channels", lambda: [])
     first = Window(qtbot, demo_port)
     first.connect()
     first.window.project.line_ending = "LF"
@@ -177,12 +179,11 @@ def test_quick_add_history_and_connection_survive_a_restart(
     assert [c.command for c in second.file.project.commands] == ["digital_in set enable 7"]
     assert second.command_panel.input.history.commands == ["digital_in set enable 7"]
     assert second.project.line_ending == "LF"
-    assert second.connection.port.value() == demo_port
+    assert second.project.tcp.port == demo_port
     second.close()
 
 
 def test_project_settings_are_used(qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(connection_bar, "list_channels", lambda: [])
     path = tmp_path / "bench.termy"
     path.write_text(
         '{"schema": "termy-project", "version": 2, "name": "Bench", "terminal": {"cols": 40, "rows": 10},'
@@ -202,14 +203,12 @@ def test_project_settings_are_used(qtbot: QtBot, tmp_path: Path, monkeypatch: py
 def test_bad_project_is_explained_and_not_connected(
     qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str
 ) -> None:
-    monkeypatch.setattr(connection_bar, "list_channels", lambda: [])
     path = tmp_path / "bad.termy"
     path.write_text(content)
     window = MainWindow(project_path=path)
     qtbot.addWidget(window)
     assert "bad.termy" in window.command_panel.feedback.text()
-    window.connection.select("tcp")
-    window.connection.connect_button.click()
+    window.connect_action.trigger()
     assert "Correct the project file" in window.command_panel.feedback.text()
     assert window.controller.state is State.DISCONNECTED
     assert path.read_text() == content

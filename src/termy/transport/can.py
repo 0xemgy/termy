@@ -27,7 +27,7 @@ class CanTransport(Transport):
     def open(self) -> None:
         self._set_state(State.CONNECTING)
         c = self.config
-        self._channel.open(c.channel, c.bitrate, c.device_id, (c.rx_id, c.rx_extended))
+        self._channel.open(c.channel, c.bitrate, c.device_id, (c.rx_id, c.rx_extended), c.net)
 
     def close(self) -> None:
         self._channel.close()
@@ -52,7 +52,7 @@ class CanTransport(Transport):
         self._channel.close()  # a thread that ended by itself still has to be joined
         if self._state is not State.DISCONNECTED:
             if reason:
-                self.error.emit(f"{self.config.channel}: {reason}")
+                self.error.emit(f"{self.config.net or self.config.channel}: {reason}")
             self._set_state(State.DISCONNECTED)
 
     def _on_frames(self, frames: list[can.Message]) -> None:
@@ -62,7 +62,7 @@ class CanTransport(Transport):
             self.received.emit(RxChunk(b"".join(d for _, d in parts), frames=meta))
 
     def _on_discarded(self) -> None:
-        self.error.emit(
-            "No device acknowledged the last command. It was probably not received. "
-            "What was still waiting was discarded."
-        )
+        rest = "What was still waiting was discarded."
+        if self.config.net:
+            rest += " If another program uses this net, the command can still be sent when a device appears."
+        self.error.emit(f"No device acknowledged the last command. It was probably not received. {rest}")

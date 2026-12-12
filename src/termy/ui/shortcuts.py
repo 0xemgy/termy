@@ -1,6 +1,6 @@
 """termy's own keyboard shortcuts, in one place: hint bar and overview.
 
-termy uses no function key; F1 to F12 belong to the commands (ADR-024).
+F1 to F12 belong to the commands; termy only uses Ctrl+F3 and Ctrl+F4 (ADR-024, ADR-027).
 """
 
 from __future__ import annotations
@@ -33,12 +33,12 @@ TERMINAL = [
     ("Esc", "Go to the input"),
 ]
 COMMANDS = [
-    ("Left click", "Send the command (sidebar and history)"),
+    ("Left click", "Send the command (buttons and history)"),
     ("Right click", "Put the command into the input"),
-    ("Enter, Shift+Enter", "In the sidebar: send, put into the input"),
 ]
 WINDOW = [
-    ("Ctrl+B", "Show or hide the sidebar"),
+    ("Ctrl+F3, Ctrl+F4", "Connect, disconnect"),
+    ("Ctrl+B", "Show or hide the snapshot sidebar"),
     ("Pause", "Pause or resume the display"),
     ("Ctrl+N, Ctrl+O, Ctrl+S", "New project, open project, save project"),
 ]

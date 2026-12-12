@@ -7,6 +7,8 @@ import pytest
 from PySide6.QtCore import QEvent, QObject
 from PySide6.QtWidgets import QApplication, QWidget
 
+from termy.ui import connection_dialog
+
 
 @pytest.fixture(autouse=True)
 def termy_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -14,6 +16,13 @@ def termy_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "home"
     monkeypatch.setenv("TERMY_HOME", str(home))
     return home
+
+
+@pytest.fixture(autouse=True)
+def no_adapters(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests of the window must not depend on what is plugged in."""
+    monkeypatch.setattr(connection_dialog, "list_channels", lambda: [])
+    monkeypatch.setattr(connection_dialog, "list_nets", lambda: [])
 
 
 class _ToLeftScreen(QObject):

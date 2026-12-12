@@ -8,12 +8,13 @@ from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QAction, QColor, QContextMenuEvent
-from PySide6.QtWidgets import QMenu, QTreeWidgetItem
+from PySide6.QtGui import QAction, QColor
+from PySide6.QtWidgets import QHeaderView, QMenu
 from pytestqt.qtbot import QtBot
 
 from termy.core.commands import Catalog, Command
 from termy.core.project import (
+    CanConfig,
     Project,
     ProjectFile,
     SnapshotConfig,
@@ -24,8 +25,9 @@ from termy.core.project import (
 from termy.term.parser import Parser
 from termy.term.screen import Screen
 from termy.transport.base import State, Transport
-from termy.ui import connection_bar, dialogs
-from termy.ui.command_manager import CommandBrowser, CommandManager, shortcut_problem
+from termy.ui import dialogs, main_window
+from termy.ui.command_buttons import CommandButtons
+from termy.ui.command_manager import CommandManager, shortcut_problem
 from termy.ui.dialogs import ProjectDialog, SettingsDialog
 from termy.ui.fonts import monospaced
 from termy.ui.main_window import MainWindow
@@ -51,7 +53,6 @@ class Loopback(Transport):
 
 @pytest.fixture
 def window(qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[MainWindow]:
-    monkeypatch.setattr(connection_bar, "list_channels", lambda: [])
     project = Project("Bench")
     project.commands.add(Command("motor start", "start", category="Motor"))
     file = ProjectFile(tmp_path / "bench.termy", project)
@@ -150,7 +151,8 @@ def test_switching_changes_everything(window: MainWindow, tmp_path: Path) -> Non
     assert window.windowTitle().startswith("other.termy")
     assert (window._screen.cols, window._screen.rows, window._screen.scrollback.maxlen) == (40, 10, 5)
     assert window.project.line_ending == "LF"
-    assert (window.connection.host.text(), window.connection.port.value()) == ("ecu", 7)
+    assert "Not connected (CAN" in window._connection_summary.text()
+    assert window.project.tcp == TcpConfig("ecu", 7)
     assert window.command_panel.input.history.commands == []
     window.open_project(tmp_path / "bench.termy")
     assert (window._screen.cols, window._screen.rows) == (80, 23)
@@ -288,6 +290,17 @@ def test_manager_search(qtbot: QtBot) -> None:
     assert [manager.table.isRowHidden(r) for r in range(2)] == [False, True]
 
 
+def test_every_column_of_the_manager_can_be_resized(qtbot: QtBot) -> None:
+    manager = manager_for(qtbot, Command("a"))
+    manager.show()
+    header = manager.table.horizontalHeader()
+    modes = {header.sectionResizeMode(c) for c in range(header.count())}
+    assert modes == {QHeaderView.ResizeMode.Interactive}
+    category = header.sectionSize(3)
+    header.resizeSection(2, 600)
+    assert (header.sectionSize(2), header.sectionSize(3)) == (600, category)
+
+
 def test_manager_import_and_export(qtbot: QtBot, tmp_path: Path) -> None:
     path = tmp_path / "c.json"
     manager_for(qtbot, Command("a", "x"), Command("b")).export_to(path)
@@ -309,35 +322,21 @@ def test_changed_commands_are_saved_and_used(window: MainWindow, qtbot: QtBot) -
     qtbot.waitUntil(lambda: line.text() == "page main")
 
 
-class Browser:
+class Buttons:
     def __init__(self, qtbot: QtBot, catalog: Catalog) -> None:
         self.qtbot = qtbot
-        self.browser = CommandBrowser()
-        qtbot.addWidget(self.browser)
-        self.browser.set_source(lambda: catalog)
-        self.browser.show()
-        qtbot.waitExposed(self.browser)
+        self.bar = CommandButtons()
+        qtbot.addWidget(self.bar)
+        self.bar.resize(600, 60)
+        self.bar.set_commands(catalog)
+        qtbot.waitExposed(self.bar)
         self.sent: list[str] = []
         self.loaded: list[str] = []
-        self.browser.send_requested.connect(self.sent.append)
-        self.browser.loaded.connect(self.loaded.append)
+        self.bar.send_requested.connect(self.sent.append)
+        self.bar.loaded.connect(self.loaded.append)
 
-    def shown(self) -> dict[str, list[str]]:
-        tree = self.browser.tree
-        top = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
-        children = {t.text(0): [t.child(i) for i in range(t.childCount())] for t in top if t}
-        return {title: [c.text(0) for c in items if c] for title, items in children.items()}
-
-    def item(self, group: int, row: int) -> QTreeWidgetItem:
-        top = self.browser.tree.topLevelItem(group)
-        assert top is not None
-        item = top.child(row) if row >= 0 else top
-        assert item is not None
-        return item
-
-    def click(self, item: QTreeWidgetItem, button: Qt.MouseButton = Qt.MouseButton.LeftButton) -> None:
-        tree = self.browser.tree
-        self.qtbot.mouseClick(tree.viewport(), button, pos=tree.visualItemRect(item).center())
+    def click(self, index: int, button: Qt.MouseButton = Qt.MouseButton.LeftButton) -> None:
+        self.qtbot.mouseClick(self.bar.buttons[index], button)
 
 
 CATALOG = Catalog(
@@ -349,74 +348,72 @@ CATALOG = Catalog(
 )
 
 
-def test_browser_groups_and_searches(qtbot: QtBot) -> None:
-    b = Browser(qtbot, CATALOG)
-    assert b.shown() == {"Motor": ["start", "stop"], "Other": ["version"]}, "no history in the sidebar"
-    assert [b.item(0, 0).text(i) for i in range(3)] == ["start", "F1", "Start it"]
-    b.browser.search.setText("START")
-    assert b.shown() == {"Motor": ["start"]}
+def test_buttons_show_name_and_key(qtbot: QtBot) -> None:
+    b = Buttons(qtbot, CATALOG)
+    assert [x.text() for x in b.bar.buttons] == ["start (F1)", "stop", "version"]
+    assert b.bar.buttons[0].toolTip().startswith("motor start\nStart it\n")
+    b.bar.set_commands([Command("a & b"), Command("x" * 40)])
+    assert [x.text() for x in b.bar.buttons] == ["a && b", "x" * 29 + "…"]
 
 
-def test_browser_left_click_sends_right_click_inserts(qtbot: QtBot) -> None:
-    b = Browser(qtbot, CATALOG)
-    b.click(b.item(0, 0))
-    b.click(b.item(1, 0), Qt.MouseButton.RightButton)
-    b.click(b.item(0, -1))
-    assert (b.sent, b.loaded) == (["motor start"], ["version"]), "a group sends nothing"
+def test_buttons_left_click_sends_right_click_inserts(qtbot: QtBot) -> None:
+    b = Buttons(qtbot, CATALOG)
+    b.click(0)
+    b.click(2, Qt.MouseButton.RightButton)
+    b.click(2, Qt.MouseButton.MiddleButton)
+    assert (b.sent, b.loaded) == (["motor start"], ["version"])
 
 
-def test_browser_double_click_sends_once(qtbot: QtBot) -> None:
-    b = Browser(qtbot, CATALOG)
-    tree, point = b.browser.tree, b.browser.tree.visualItemRect(b.item(1, 0)).center()
-    qtbot.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
-    qtbot.mouseDClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
-    qtbot.mouseRelease(tree.viewport(), Qt.MouseButton.LeftButton, pos=point)
+def test_a_double_click_on_a_button_sends_once(qtbot: QtBot) -> None:
+    b = Buttons(qtbot, CATALOG)
+    button = b.bar.buttons[2]
+    b.click(2)
+    qtbot.mouseDClick(button, Qt.MouseButton.LeftButton)
+    qtbot.mouseRelease(button, Qt.MouseButton.LeftButton)
     assert b.sent == ["version"]
 
 
-def test_browser_keys(qtbot: QtBot) -> None:
-    b = Browser(qtbot, CATALOG)
-    tree = b.browser.tree
-    tree.setFocus()
-    tree.setCurrentItem(b.item(1, 0))
-    qtbot.keyClick(tree, Qt.Key.Key_Return)
-    qtbot.keyClick(tree, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
-    assert (b.sent, b.loaded) == (["version"], ["version"])
-
-
 def test_a_disabled_command_does_nothing_and_looks_so(qtbot: QtBot) -> None:
-    b = Browser(qtbot, CATALOG)
-    stop = b.item(0, 1)
-    b.click(stop)
-    b.click(stop, Qt.MouseButton.RightButton)
+    b = Buttons(qtbot, CATALOG)
+    b.click(1)
+    b.click(1, Qt.MouseButton.RightButton)
     assert (b.sent, b.loaded) == ([], [])
-    assert stop.foreground(0).color() != b.item(0, 0).foreground(0).color()
-    assert "Disabled" in stop.toolTip(0)
+    assert not b.bar.buttons[1].isEnabled()
+    assert "Disabled" in b.bar.buttons[1].toolTip()
 
 
-def test_browser_has_no_context_menu(qtbot: QtBot) -> None:
-    b = Browser(qtbot, CATALOG)
-    event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint(5, 5))
-    b.browser.tree.contextMenuEvent(event)
-    assert event.isAccepted()
+def test_buttons_wrap_and_vanish_without_commands(window: MainWindow, qtbot: QtBot) -> None:
+    bar = window.command_buttons
+    height = window.height()
+    window.set_commands(Catalog(Command(f"command {i}") for i in range(30)))
+    qtbot.wait(50)
+    assert window.height() < height + 120, "only the rows that are needed"
+    window.terminal.setMinimumSize(0, 50)
+    window.resize(900, 600)
+    qtbot.waitUntil(lambda: len({b.y() for b in bar.buttons}) > 1)
+    assert all(b.geometry().right() <= bar.width() for b in bar.buttons)
+    assert bar.buttons[-1].geometry().bottom() <= bar.height()
+    assert bar.geometry().top() > window.command_panel.geometry().top()
+    window.set_commands(Catalog())
+    assert not bar.isVisible()
 
 
-def test_browser_opens_the_manager(window: MainWindow, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_commands_are_configured_in_the_menu(window: MainWindow, monkeypatch: pytest.MonkeyPatch) -> None:
     opened: list[str] = []
     monkeypatch.setattr(CommandManager, "exec", lambda self: opened.append(self.windowTitle()) or 0)
-    window.browser.manage_button.click()
+    next(a for a in window.findChildren(QAction) if a.text() == "&Commands…").trigger()
     assert opened == ["Commands of Bench"]
 
 
-def test_sidebar_sends_and_keeps_what_is_typed(window: MainWindow) -> None:
+def test_buttons_send_and_keeps_what_is_typed(window: MainWindow) -> None:
     transport = Loopback()
     window.controller.connect_to(transport)
     window.command_panel.input.setText("unfinished")
-    window.browser.send_requested.emit("motor start")
+    window.command_buttons.send_requested.emit("motor start")
     assert transport.sent == b"motor start\r"
     assert window.command_panel.input.text() == "unfinished"
     assert window.command_panel.strip.shown == ["motor start"]
-    window.browser.send_requested.emit("set <name>")
+    window.command_buttons.send_requested.emit("set <name>")
     assert transport.sent == b"motor start\r", "placeholders have to be filled in"
     assert window.command_panel.input.text() == "set <name>"
 
@@ -483,8 +480,8 @@ def test_shortcuts_that_can_not_be_used_are_reported(window: MainWindow) -> None
     assert kept is not None and kept.shortcut == "Ctrl+1", "kept in the file"
 
 
-def test_sidebar_without_connection_explains(window: MainWindow) -> None:
-    window.browser.send_requested.emit("motor start")
+def test_buttons_without_connection_explains(window: MainWindow) -> None:
+    window.command_buttons.send_requested.emit("motor start")
     assert "Not connected" in window.command_panel.feedback.text()
     assert window.command_panel.strip.shown == []
 
@@ -505,72 +502,58 @@ def test_the_command_line_stays_at_the_bottom_without_gaps(window: MainWindow, q
 
 
 def test_sidebar_minimizes_to_a_rail_and_comes_back(window: MainWindow, qtbot: QtBot) -> None:
-    sidebar, snapshots = window.sidebar, window.snapshot_sidebar
-    assert sidebar.isVisible() and not sidebar.minimized
+    sidebar = window.snapshot_sidebar
+    assert not sidebar.isVisible(), "only if the user wants it"
+    sidebar.toggleViewAction().trigger()
     sidebar.minimize_button.click()
-    assert sidebar.minimized and snapshots.minimized, "tabbed sidebars share the column"
-    assert window._minimize_action.isChecked()
+    assert sidebar.minimized and window._minimize_action.isChecked()
     qtbot.waitUntil(lambda: sidebar.width() < 60)
     assert sidebar.rail.isVisible() and not sidebar.content.isVisible()
     qtbot.mouseClick(sidebar.rail, Qt.MouseButton.LeftButton)
-    assert not sidebar.minimized and not snapshots.minimized
-    assert not window._minimize_action.isChecked()
+    assert not sidebar.minimized and not window._minimize_action.isChecked()
     qtbot.waitUntil(lambda: sidebar.width() > 150)
     assert sidebar.content.isVisible()
-
-
-def test_a_tab_of_a_minimized_group_restores_it(window: MainWindow) -> None:
     window._minimize_action.trigger()
-    assert all(s.minimized for s in window.sidebars)
-    window.tabifiedDockWidgetActivated.emit(window.snapshot_sidebar)
-    assert not any(s.minimized for s in window.sidebars)
-
-
-def test_the_menu_minimizes_all_sidebars(window: MainWindow) -> None:
-    window.removeDockWidget(window.snapshot_sidebar)
-    window.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, window.snapshot_sidebar)
-    window.snapshot_sidebar.show()
-    window.sidebar.set_minimized(True)
-    assert not window.snapshot_sidebar.minimized and not window._minimize_action.isChecked()
-    window._minimize_action.trigger()
-    assert all(s.minimized for s in window.sidebars) and window._minimize_action.isChecked()
-    window._minimize_action.trigger()
-    assert not any(s.minimized for s in window.sidebars)
+    assert sidebar.minimized
 
 
 def test_sidebar_hides_and_its_state_survives(window: MainWindow, qtbot: QtBot) -> None:
-    window.sidebar.set_minimized(True)
+    window.snapshot_sidebar.toggleViewAction().trigger()
+    window.snapshot_sidebar.set_minimized(True)
     window.close()
     again = MainWindow()
     qtbot.addWidget(again)
     again.show()
-    assert again.sidebar.minimized
-    action = again.sidebar.toggleViewAction()
+    sidebar = again.snapshot_sidebar
+    assert sidebar.isVisible() and sidebar.minimized
+    action = sidebar.toggleViewAction()
     assert action.shortcut().toString() == "Ctrl+B"
     action.trigger()
-    assert not again.sidebar.isVisible(), "hidden completely"
-    action.trigger()
-    assert again.sidebar.isVisible() and again.sidebar.minimized
+    assert not sidebar.isVisible(), "hidden completely"
     again.close()
 
 
 def test_menus(window: MainWindow) -> None:
     found = (a.menu() for a in window.menuBar().actions())
     menus = {m.title().replace("&", ""): m for m in found if isinstance(m, QMenu)}
-    assert list(menus) == ["File", "Edit", "View", "Tools", "Help"]
+    assert list(menus) == ["File", "Edit", "Connection", "View", "Scripts", "Configuration", "Tools", "Help"]
 
     def texts(name: str) -> list[str]:
         return [a.text().replace("&", "").split("\t")[0] for a in menus[name].actions() if a.text()]
 
     assert "Settings…" in texts("View") and "Settings…" not in texts("File")
     assert "Project Settings…" in texts("File")
-    assert {"Start Recording", "Take Snapshot", "Manage Commands…"} <= set(texts("Tools"))
+    assert texts("Connection") == ["Connect", "Disconnect", "Settings…"]
+    assert texts("Scripts") == ["Stop Script"]
+    assert texts("Configuration") == ["Commands…", "Scripts…"]
+    assert {"Start Recording", "Take Snapshot"} <= set(texts("Tools"))
     keys = {a.shortcut().toString() for a in window.findChildren(QAction)}
+    assert {"Ctrl+F3", "Ctrl+F4"} <= keys
     assert not keys & {f"F{n}" for n in range(1, 13)}, "F1 to F12 belong to the commands"
 
 
-def test_browser_loads_into_the_input(window: MainWindow) -> None:
-    window.browser.loaded.emit("motor start")
+def test_buttons_load_into_the_input(window: MainWindow) -> None:
+    window.command_buttons.loaded.emit("motor start")
     assert window.command_panel.input.text() == "motor start"
 
 
@@ -622,14 +605,15 @@ def test_appearance_is_applied(window: MainWindow) -> None:
 def test_connecting_at_start(
     window: MainWindow, monkeypatch: pytest.MonkeyPatch, wanted: int, loaded: bool, kind: str, connects: bool
 ) -> None:
-    monkeypatch.setattr(window, "_transport", Loopback)
+    monkeypatch.setattr(main_window, "TcpTransport", lambda config: Loopback())
     window._change_appearance(connect_at_start=wanted)
-    window.connection.select(kind)
+    window.project.transport = kind
+    window.project.can = CanConfig(channel="PCAN_USBBUS1", device_id=1)
     if not loaded:
         window.file.path.unlink()
     window.connect_at_start()
     assert (window.controller.state is State.CONNECTED) is connects
-    missing = "adapter of the project was not found" in window.command_panel.feedback.text()
+    missing = "adapter of the project (PCAN_USBBUS1) was not found" in window.command_panel.feedback.text()
     assert missing is (kind == "can")
 
 
@@ -795,7 +779,7 @@ def test_project_settings_can_be_restored(qtbot: QtBot) -> None:
     assert (project.name, project.description) == ("Name", "Text")
     assert (project.line_ending, project.local_echo) == ("CR", False)
     assert (project.terminal, project.snapshots) == (default.terminal, default.snapshots)
-    assert project.tcp == TcpConfig("ecu", 7), "host and port are in the connection bar"
+    assert project.tcp == TcpConfig("ecu", 7), "host and port are in the connection dialog"
 
 
 def test_times_of_commands_are_a_setting(window: MainWindow) -> None:

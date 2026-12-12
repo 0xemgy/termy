@@ -8,6 +8,7 @@ from pathlib import Path
 from PySide6.QtWidgets import QApplication
 
 from termy.core.files import home
+from termy.transport import nets
 from termy.ui.main_window import MainWindow
 
 
@@ -27,12 +28,22 @@ def main() -> int:
     _start_logging()
     parser = argparse.ArgumentParser(prog="termy")
     parser.add_argument("project", nargs="?", type=Path, help="project file (.termy)")
+    parser.add_argument(
+        nets.OPTION,
+        dest="nets",
+        metavar="FOLDER",
+        type=Path,
+        help="folder with termy_nets.py; without it, only PCAN-Basic is used",
+    )
     args, qt_args = parser.parse_known_args()
     app = QApplication([sys.argv[0], *qt_args])
     app.setApplicationName("termy")
+    problem = nets.enable(args.nets) if args.nets else ""
     window = MainWindow(project_path=args.project)
     window.show()
     window.connect_at_start()
+    if problem:
+        window.command_panel.show_error(problem)
     return app.exec()
 
 

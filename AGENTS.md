@@ -30,12 +30,14 @@ Windows first. It belongs to the **toolsy** suite (plotty, dashy, ...), so follo
 
 ## Commands
 - `uv sync`: set up or refresh the environment.
-- `uv run termy`: start the application.
+- `uv run termy`: start the application. The code for PCAN nets is private and stays outside: no details of
+  it in this repository, the dependencies or the Windows program (ADR-026).
 - `uv run python tools/demo_device.py`: a device to connect to, on 127.0.0.1:2323.
 - `uv run --group exe pyinstaller --noconfirm tools/termy.spec`: Windows program in `dist/termy`, about 2 min.
 - `uv run pytest`: all tests. Those marked `hardware` run if two PCAN adapters on one terminated bus are free, else they
   are skipped.
-- `uv run pytest -m "not hardware"`: without adapters, about 30 s.
+- `uv run pytest -m "not hardware"`: without adapters, about 2 min. Test windows open on the leftmost screen
+  (`tests/conftest.py`), because the user keeps the editor on the other one.
 - `uv run python bench/bench_terminal.py`: throughput.
 - `uv run ruff check`, `uv run ruff format`, `uv run pyright`, `uv run lint-imports`: all must be clean.
 
@@ -44,6 +46,8 @@ Windows first. It belongs to the **toolsy** suite (plotty, dashy, ...), so follo
 - Docs and comments are in English.
 
 ## Pitfalls
+- Escape sequences in Python sources must stay written as `\x1b`. Scripts that edit files have put raw ESC bytes into
+  sources before, and the editing tools can't match them. Check with `grep -c $'\033' <file>`.
 - Git Bash heredocs break on this PC when they are large, and they change backslashes. Write files with the editing
   tools instead.
 - Don't use `QTest.qWait` together with the PCAN reader thread: it keeps Python's lock and starves the thread. Use an event

@@ -20,7 +20,7 @@ from termy.term.parser import Parser
 from termy.term.screen import Screen
 from termy.term.snapshot import dump_snapshot
 from termy.transport.base import RxChunk, State, Transport
-from termy.ui import connection_bar, controller, snapshot_panel
+from termy.ui import controller, snapshot_panel
 from termy.ui.main_window import LIVE, PAUSED, SNAPSHOT, MainWindow
 from termy.ui.snapshot_panel import SnapshotPanel, as_text
 
@@ -193,7 +193,6 @@ class Rig:
 
 @pytest.fixture
 def rig(qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clipboard: Clipboard) -> Iterator[Rig]:
-    monkeypatch.setattr(connection_bar, "list_channels", lambda: [])
     monkeypatch.setattr(controller, "_TICK_MS", 20)
     file = ProjectFile(tmp_path / "bench.termy", Project("Motor"))
     file.save()

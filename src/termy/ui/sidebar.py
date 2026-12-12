@@ -1,4 +1,4 @@
-"""The sidebar with the commands: a dock that can also be minimized to a narrow rail."""
+"""A sidebar: a dock that can also be minimized to a narrow rail."""
 
 from __future__ import annotations
 

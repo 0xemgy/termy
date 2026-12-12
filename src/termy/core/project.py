@@ -14,6 +14,7 @@ from typing import Any, TypeVar
 from termy.core.commands import Catalog, Command
 from termy.core.files import write_atomically
 from termy.core.refresh import parse_marker
+from termy.core.scripts import Script, Step
 
 SCHEMA = "termy-project"
 COMMANDS_SCHEMA = "termy-commands"
@@ -65,6 +66,7 @@ class CanConfig:
     tx_extended: bool = False
     rx_id: int = 0x601
     rx_extended: bool = False
+    net: str = ""  # an existing PCAN net; empty: the channel, with the bitrate
     extra: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -104,6 +106,7 @@ class Project:
     local_echo: bool = False
     snapshots: SnapshotConfig = field(default_factory=SnapshotConfig)
     commands: Catalog = field(default_factory=Catalog)
+    scripts: list[Script] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -250,6 +253,10 @@ class _Reader:
     def problem(self, key: str, text: str) -> None:
         self._problems.append(f"{self._path}{key}: {text}")
 
+    @property
+    def problem_count(self) -> int:
+        return len(self._problems)
+
     def get(self, key: str, default: T, valid: Callable[[Any], bool] = lambda _: True) -> T:
         """A value of the default's type."""
         if key not in self.rest:
@@ -289,6 +296,7 @@ def _project(r: _Reader, default_name: str) -> Project:
         local_echo=r.get("local_echo", False),
         snapshots=_snapshots(r.object("snapshots")),
         commands=_catalog(r),
+        scripts=_scripts(r),
     )
     project.extra = r.rest
     return project
@@ -324,6 +332,31 @@ def _add_command(catalog: Catalog, r: _Reader) -> None:
         r.problem("command", str(e))
 
 
+def _scripts(r: _Reader) -> list[Script]:
+    """A script with an invalid step is left out as a whole: a part of a sequence could do harm."""
+    scripts: list[Script] = []
+    for s in r.objects("scripts"):
+        before = s.problem_count
+        steps = []
+        for step in s.objects("steps"):
+            command = step.get("command", "")
+            wait_ms = step.get("wait_ms", 0)
+            try:
+                steps.append(Step(command, wait_ms, extra=step.rest))
+            except ValueError as e:
+                step.problem("command", str(e))
+        name, repeat = s.get("name", ""), s.get("repeat", 1)
+        if s.problem_count != before:
+            continue
+        try:
+            if any(other.name == name for other in scripts):
+                raise ValueError(f"the script {name!r} exists twice")
+            scripts.append(Script(name, tuple(steps), repeat, extra=s.rest))
+        except ValueError as e:
+            s.problem("name", str(e))
+    return scripts
+
+
 def _snapshots(r: _Reader) -> SnapshotConfig:
     return SnapshotConfig(
         on_clear=r.get("on_clear", True),
@@ -355,6 +388,7 @@ def _tcp(r: _Reader) -> TcpConfig:
 
 def _can(r: _Reader) -> CanConfig:
     fields: dict[str, Any] = {
+        "net": r.get("net", ""),
         "channel": r.get("channel", ""),
         "device_id": r.get("device_id", -1, lambda v: v >= 0),
         "bitrate": r.get("bitrate", 250_000, lambda v: v > 0),
@@ -406,15 +440,23 @@ def to_data(p: Project) -> dict[str, Any]:
         **({"local_echo": True} if p.local_echo else {}),
         **({"snapshots": _snapshots_data(p.snapshots)} if p.snapshots != SnapshotConfig() else {}),
         "commands": [_command_data(c) for c in p.commands],
+        **({"scripts": [_script_data(s) for s in p.scripts]} if p.scripts else {}),
         **p.extra,
     }
 
 
 def _can_data(c: CanConfig) -> dict[str, Any]:
     data = _without_extra(c) | {"tx_id": f"0x{c.tx_id:X}", "rx_id": f"0x{c.rx_id:X}"}
+    if not c.net:  # so that older versions see nothing new
+        del data["net"]
     if c.device_id is None:
         del data["device_id"]
     return data
+
+
+def _script_data(s: Script) -> dict[str, Any]:
+    steps = [{"command": t.command, "wait_ms": t.wait_ms} | t.extra for t in s.steps]
+    return {"name": s.name, "repeat": s.repeat, "steps": steps} | s.extra
 
 
 def _command_data(c: Command) -> dict[str, Any]:

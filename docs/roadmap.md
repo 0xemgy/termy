@@ -123,10 +123,23 @@ rebuilt.
 
 **Exit:** all of it works with the demo device; the user has tried it on the real device.
 
+## Phase 9 — Nets, connection menu, scripts ◐
+Requests of the user, 2026-12-12.
+- ☑ PCAN nets as an option, otherwise PCAN-Basic (ADR-026)
+- ☑ Connection menu and dialog instead of the tool bar, Ctrl+F3 and Ctrl+F4 (ADR-027)
+- ☑ Scripts: commands with waits, repetition, manager, stored in the project (ADR-028)
+- ☑ Commands as buttons at the bottom instead of the sidebar, menu Configuration (ADR-029)
+- ☑ Demo device over CAN, termy on a net, with a script running
+- ☐ Tried by the user, also with the real device
+
+Not verified yet: bus-off and unplugging on a net.
+
+**Exit:** the user works with a net and a script on the real device.
+
 ## Later, on demand
 - Configurable ANSI colours, ISO-TP framing, CAN FD, serial port, alternate screen, typing directly into the terminal,
-  hex input, typed parameter completion, heuristic refresh detection, block (rectangular) selection, PCAN nets through
-  CanApi2.dll (ADR-003 would be superseded; signatures, 64-bit and bus-off handling in a shared net are open).
+  hex input, typed parameter completion, heuristic refresh detection, block (rectangular) selection,
+  script steps that wait for a text of the device.
 
 ---
 
@@ -137,7 +150,7 @@ None.
 - **Misplaced row on the real device:** solved with "Origin mode" off, which is now the default. The device sends
   `CSI ?6h` and `CSI ?6l` and addresses the whole screen while origin mode is on; why another terminal shows it correctly
   stays unexplained (not pursued).
-- **PCAN nets:** not now; under "Later, on demand".
+- **PCAN nets:** not now; built on 2026-12-12 (phase 9).
 - **Starting the Windows program:** unzip first, documented in the README; no installer (ADR-020).
 - **Snapshot sidebar:** built as designed (ADR-025), see phase 8.
 - **Snapshots per project:** the sidebar lists only the open project's snapshots, stored by project id (D19).

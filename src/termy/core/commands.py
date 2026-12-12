@@ -19,7 +19,7 @@ class Command:
     category: str = ""
     shortcut: str = ""  # F1 to F12
     extra: dict[str, Any] = field(default_factory=dict)  # unknown fields of the project file
-    # Disabled: not sent by the sidebar or the shortcut, not suggested, alias not resolved.
+    # Disabled: not sent by the button or the shortcut, not suggested, alias not resolved.
     enabled: bool = True
     shortcut_sends: bool | None = None  # the shortcut sends (True) or loads (False); None: the global setting
 

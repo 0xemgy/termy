@@ -20,7 +20,7 @@ from termy.core.recording import Recording, load_recording
 from termy.term.screen import Screen
 from termy.term.snapshot import dump_snapshot
 from termy.transport.base import CanFrame, RxChunk, State, Transport
-from termy.ui import connection_bar, controller, main_window
+from termy.ui import controller, main_window
 from termy.ui.controller import Controller
 from termy.ui.main_window import MainWindow
 from termy.ui.player import Player, format_time
@@ -349,7 +349,6 @@ def test_time_format() -> None:
 
 @pytest.fixture
 def window(qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[MainWindow]:
-    monkeypatch.setattr(connection_bar, "list_channels", lambda: [])
     file = ProjectFile(tmp_path / "bench.termy", Project("Motor / ECU"))
     file.save()
     window = MainWindow(project_path=file.path)
@@ -409,7 +408,8 @@ def test_playback_shows_what_was_seen_and_returns_to_the_live_screen(
     assert window.player is not None
     assert window.controller.state is State.DISCONNECTED
     assert not window.command_panel.isEnabled()
-    assert not window.connection.isVisible(), "the playback takes its place"
+    assert not window.connect_action.isEnabled()
+    assert not window.connection_settings_action.isEnabled()
     assert window.playback_bar.isVisible()
     assert window.playback_bar.x() < 20
     window.playback_bar.speed.setCurrentIndex(window.playback_bar.speed.count() - 1)
@@ -421,7 +421,7 @@ def test_playback_shows_what_was_seen_and_returns_to_the_live_screen(
     assert window.player is None
     assert window.terminal.model is window._screen
     assert window.command_panel.isEnabled()
-    assert window.connection.isVisible()
+    assert window.connect_action.isEnabled()
     assert not window.playback_bar.isVisible()
 
 

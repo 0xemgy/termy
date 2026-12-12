@@ -20,7 +20,11 @@ def frame(data: bytes = b"\x01", can_id: int = 0x600, error: bool = False) -> ca
 
 
 class FakeDevice:
+    ack_time = 0.5
+    bitrate = 500_000
+
     def __init__(self) -> None:
+        self.sending_fails = False
         self.incoming: queue.Queue[can.Message | Exception] = queue.Queue()
         self.sent: list[can.Message] = []
         self.code = 0
@@ -215,7 +219,7 @@ def keep_failing(device: FakeDevice, tx_errors: int) -> None:
 
 
 def test_unacknowledged_frames_are_discarded(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(pcan, "_ACK_TIME", 0.1)
+    monkeypatch.setattr(FakeDevice, "ack_time", 0.1)
     device = rig.start()
     device.incoming.put(frame())
     rig.qtbot.waitUntil(lambda: rig.latest.rx_frames == 1)
@@ -233,7 +237,7 @@ def test_unacknowledged_frames_are_discarded(rig: Rig, monkeypatch: pytest.Monke
 
 @pytest.mark.parametrize("tx_errors", [0, 50])
 def test_receive_errors_do_not_discard(rig: Rig, monkeypatch: pytest.MonkeyPatch, tx_errors: int) -> None:
-    monkeypatch.setattr(pcan, "_ACK_TIME", 0.05)
+    monkeypatch.setattr(FakeDevice, "ack_time", 0.05)
     device = rig.start()
     rig.channel.send(frame())
     for _ in range(20):
@@ -245,7 +249,7 @@ def test_receive_errors_do_not_discard(rig: Rig, monkeypatch: pytest.MonkeyPatch
 def test_a_high_counter_with_a_single_error_does_not_discard(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(pcan, "_ACK_TIME", 0.05)
+    monkeypatch.setattr(FakeDevice, "ack_time", 0.05)
     device = rig.start()
     for _ in range(5):
         rig.channel.send(frame())

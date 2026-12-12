@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import re
 import shutil
 import uuid
@@ -24,7 +23,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSizePolicy,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -34,6 +32,7 @@ from termy.core.files import home
 from termy.core.history import History
 from termy.core.project import LINE_ENDINGS, Project, ProjectError, ProjectFile, load
 from termy.core.recording import RecordingError, load_recording
+from termy.core.scripts import Script
 from termy.core.snapshots import Snapshot, SnapshotStore
 from termy.term.screen import Screen
 from termy.term.snapshot import dump_snapshot, load_snapshot
@@ -42,13 +41,24 @@ from termy.transport.can import CanTransport
 from termy.transport.pcan import PcanChannel
 from termy.transport.tcp import TcpTransport
 from termy.ui.can_status import CanStatus
-from termy.ui.command_manager import CommandBrowser, CommandManager, shortcut_problem
+from termy.ui.command_buttons import CommandButtons
+from termy.ui.command_manager import CommandManager, shortcut_problem
 from termy.ui.command_panel import CommandPanel
-from termy.ui.connection_bar import CAN, TCP, ConnectionBar
+from termy.ui.connection_dialog import (
+    CAN,
+    TCP,
+    ConnectionDialog,
+    connected_adapter,
+    identifier_entry,
+    kind_of,
+    target_of,
+)
 from termy.ui.controller import Controller
 from termy.ui.dialogs import ProjectDialog, SettingsDialog, TextDialog
 from termy.ui.fonts import monospaced
 from termy.ui.player import PlaybackBar, Player, format_time
+from termy.ui.script_manager import ScriptManager
+from termy.ui.script_runner import ScriptRunner
 from termy.ui.settings import Appearance, Settings
 from termy.ui.shortcuts import INPUT_HINT, TERMINAL_HINT, show_overview
 from termy.ui.sidebar import Sidebar
@@ -59,6 +69,7 @@ _FILTER = "termy projects (*.termy)"
 _RECORDING_FILTER = "termy recordings (*.termyrec)"
 LIVE, PAUSED, SNAPSHOT = "live", "paused", "snapshot"  # what the terminal shows
 _PAUSED_COLOR = "#b06d00"
+_WINDOW_STATE = 1  # raised when docks or tool bars are no longer the same; older states are then ignored
 _SNAPSHOT_COLOR = "#1f5fa8"
 
 
@@ -71,9 +82,10 @@ class MainWindow(QMainWindow):
         self.file, problem = _open_project(path)
         self._screen = Screen()
         self.controller = Controller(self._screen, parent=self)
+        self.runner = ScriptRunner(lambda line: self._send_line(line), self)
         self.terminal = TerminalWidget(self._screen)
         self.command_panel = CommandPanel()
-        self.browser = CommandBrowser()
+        self.command_buttons = CommandButtons()
         self.snapshots = SnapshotPanel(self._snapshot_html)
         self._shortcuts: list[QShortcut] = []
         self.view = LIVE  # what the terminal shows: the live screen, a frozen copy of it, or a snapshot
@@ -99,13 +111,9 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.banner)
         layout.addWidget(self.terminal, 1)  # takes all the room; the command line is as high as it has to be
         layout.addWidget(self.command_panel)
+        layout.addWidget(self.command_buttons)
         self.setCentralWidget(central)
 
-        self.connection = ConnectionBar()
-        self.connection.toggled.connect(self._toggle_connection)
-        self.connection.edited.connect(self._store_connection)
-        self.connection.transport.currentIndexChanged.connect(self._show_bus)
-        self.addToolBar(self.connection)
         self.playback_bar = PlaybackBar()
         self.playback_bar.closed.connect(self.close_playback)
         self.playback_bar.export_requested.connect(self._export_snapshots)
@@ -113,19 +121,9 @@ class MainWindow(QMainWindow):
         self.player: Player | None = None
         self.last_recording: Path | None = None
         self._build_status_bar()
-        self.sidebar = Sidebar("Commands", "commands", self.browser)
         self.snapshot_sidebar = Sidebar("Snapshots", "snapshots", self.snapshots)
-        self.sidebars = (self.sidebar, self.snapshot_sidebar)
-        for sidebar in self.sidebars:
-            self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, sidebar)
-        # Tabs on the outer edge, written upwards: a minimized group stays narrow (a tab bar below would not).
-        self.setTabPosition(Qt.DockWidgetArea.RightDockWidgetArea, QTabWidget.TabPosition.East)
-        self.setTabPosition(Qt.DockWidgetArea.LeftDockWidgetArea, QTabWidget.TabPosition.West)
-        self.tabifyDockWidget(self.sidebar, self.snapshot_sidebar)
-        self.tabifiedDockWidgetActivated.connect(
-            lambda dock: dock.set_minimized(False) if isinstance(dock, Sidebar) else None
-        )
-        self.sidebar.raise_()
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.snapshot_sidebar)
+        self.snapshot_sidebar.hide()  # until the user wants it
         self._build_menus()
 
         self._hovered = self._last_hovered = (0, 0)
@@ -134,7 +132,9 @@ class MainWindow(QMainWindow):
         self.terminal.selection_changed.connect(self._show_selection)
         self.controller.screen_changed.connect(self.terminal.schedule_update)
         self.controller.state_changed.connect(self._on_state)
-        self.controller.error.connect(self.command_panel.show_error)
+        self.controller.error.connect(self._on_error)
+        self.runner.changed.connect(self._show_script)
+        self.runner.finished.connect(lambda name: self.command_panel.show_info(f"Script {name} has finished"))
         self.controller.recording_changed.connect(self._show_recording)
         self.controller.snapshot_recorded.connect(self._on_recorded_snapshot)
         # First: clearing and resizing are meant for the live screen, also while the display is paused.
@@ -147,10 +147,9 @@ class MainWindow(QMainWindow):
         self.command_panel.add_requested.connect(self._add_to_catalog)
         self.command_panel.send_requested.connect(self._send_at_once)
         self.terminal.focus_input.connect(self._on_terminal_escape)
-        # Sidebar and history: one way to send and one way to put into the input (ADR-021).
-        self.browser.loaded.connect(self.command_panel.load)
-        self.browser.send_requested.connect(self._send_at_once)
-        self.browser.manage_requested.connect(self._manage_commands)
+        # Buttons and history: one way to send and one way to put into the input (ADR-021).
+        self.command_buttons.loaded.connect(self.command_panel.load)
+        self.command_buttons.send_requested.connect(self._send_at_once)
         self.snapshots.view_requested.connect(self.show_snapshot)
         self.snapshots.take_requested.connect(self.take_snapshot)
         self.snapshots.info.connect(self.command_panel.show_info)
@@ -169,11 +168,11 @@ class MainWindow(QMainWindow):
         self.resize(1150, 620)
         geometry, state = self.settings.window()
         self.restoreGeometry(geometry)
-        self.restoreState(state)
-        for sidebar in self.sidebars:
-            minimized, sidebar.width_before = self.settings.sidebar(sidebar.objectName())
-            sidebar.set_minimized(minimized)
-        self._set_live(True)  # only one of the tool bars, whatever was saved
+        self.restoreState(state, _WINDOW_STATE)
+        sidebar = self.snapshot_sidebar
+        minimized, sidebar.width_before = self.settings.sidebar(sidebar.objectName())
+        sidebar.set_minimized(minimized)
+        self._set_live(True)  # no playback bar, whatever was saved
         self.command_panel.input.setFocus()
 
     # ------------------------------------------------------------------ building
@@ -188,6 +187,12 @@ class MainWindow(QMainWindow):
         self._hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)  # gives way first
         self._hint.setEnabled(False)
         self.statusBar().addWidget(self._hint, 1)
+        self._script_label = QLabel()
+        self.statusBar().addPermanentWidget(self._script_label)
+        self.stop_script_button = QPushButton("Stop Script")
+        self.stop_script_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.stop_script_button.clicked.connect(self.stop_script)
+        self.statusBar().addPermanentWidget(self.stop_script_button)
         self._recording_label = QLabel()
         self.statusBar().addPermanentWidget(self._recording_label)
         self._position_label = QLabel()
@@ -201,6 +206,7 @@ class MainWindow(QMainWindow):
             self._connection_summary,
             self.can_status,
             self._hint,
+            self._script_label,
             self._recording_label,
             self._position_label,
             self._selection_label,
@@ -209,7 +215,7 @@ class MainWindow(QMainWindow):
             widget.setContentsMargins(2, 0, 8, 0)  # room before the separator of the status bar
 
     def _build_menus(self) -> None:
-        """termy uses no function key: F1 to F12 belong to the commands (ADR-024)."""
+        """F1 to F12 belong to the commands; termy uses two with Ctrl (ADR-024, ADR-027)."""
         bar = self.menuBar()
         file = bar.addMenu("&File")
         self._action(file, "&New Project…", self._new_project, QKeySequence.StandardKey.New)
@@ -232,18 +238,26 @@ class MainWindow(QMainWindow):
         edit.addSeparator()
         self._action(edit, "C&lear Terminal\tCtrl+L", self.terminal.clear_terminal)
 
+        connection = bar.addMenu("&Connection")
+        self.connect_action = self._action(connection, "&Connect", self.connect_device)
+        self.connect_action.setShortcut(QKeySequence("Ctrl+F3"))
+        self.disconnect_action = self._action(connection, "&Disconnect", self.controller.disconnect_from)
+        self.disconnect_action.setShortcut(QKeySequence("Ctrl+F4"))
+        connection.addSeparator()
+        self.connection_settings_action = self._action(connection, "&Settings…", self.edit_connection)
+
         view = bar.addMenu("&View")
-        sidebar = self.sidebar.toggleViewAction()
-        sidebar.setText("Command &Sidebar")
+        sidebar = self.snapshot_sidebar.toggleViewAction()
+        sidebar.setText("S&napshot Sidebar")
         sidebar.setShortcut(QKeySequence("Ctrl+B"))
         view.addAction(sidebar)
-        snapshots = self.snapshot_sidebar.toggleViewAction()
-        snapshots.setText("S&napshot Sidebar")
-        view.addAction(snapshots)
-        self._minimize_action = self._action(view, "&Minimize Sidebars", self._minimize_sidebars)
+        self._minimize_action = self._action(
+            view,
+            "&Minimize Sidebar",
+            lambda: self.snapshot_sidebar.set_minimized(self._minimize_action.isChecked()),
+        )
         self._minimize_action.setCheckable(True)
-        for each in self.sidebars:
-            each.minimized_changed.connect(lambda minimized, each=each: self._on_minimized(each, minimized))
+        self.snapshot_sidebar.minimized_changed.connect(self._minimize_action.setChecked)
         self._action(view, "Go to &Input", self.command_panel.input.setFocus)
         view.addSeparator()
         self._pause_display_action = self._action(
@@ -258,6 +272,15 @@ class MainWindow(QMainWindow):
         view.addSeparator()
         self._action(view, "Se&ttings…", self._edit_settings)
 
+        self._script_menu = bar.addMenu("&Scripts")
+        self._stop_script_action = self._action(self._script_menu, "S&top Script", self.stop_script)
+        self._script_separator = self._script_menu.insertSeparator(self._stop_script_action)
+        self.script_actions: list[QAction] = []
+
+        configuration = bar.addMenu("C&onfiguration")
+        self._action(configuration, "&Commands…", self._manage_commands)
+        self._action(configuration, "&Scripts…", self._manage_scripts)
+
         tools = bar.addMenu("&Tools")
         self._start_action = self._action(tools, "&Start Recording", self.start_recording)
         self._pause_action = self._action(tools, "&Pause Recording", self._toggle_pause)
@@ -267,7 +290,6 @@ class MainWindow(QMainWindow):
         tools.addSeparator()
         self._snapshot_action = self._action(tools, "Take S&napshot", self.take_snapshot)
         tools.addSeparator()
-        self._action(tools, "&Manage Commands…", self._manage_commands)
         self._action(tools, "&Unsupported Sequences…", self._show_unsupported)
 
         help_menu = bar.addMenu("&Help")
@@ -305,22 +327,18 @@ class MainWindow(QMainWindow):
             self.terminal.resize_screen(config.cols, config.rows)
         self.controller.configure(config.encoding, project.local_echo)
         self.controller.set_ignore_origin(not config.origin_mode)
-        self.connection.show_tcp(project.tcp)
-        self.connection.show_can(project.can)
-        self._mark_loaded()
-        self.connection.set_identifiers(self.settings.identifiers("tx"), self.settings.identifiers("rx"))
-        self.connection.select(project.transport)
-        self._show_bus()
+        self._show_connection()
         history = History(home() / "history" / f"{project.id}.json")
         self.command_panel.set_project(lambda: self.project.commands, history)
         # Per project, like the history; folder and file names: core/snapshots.py.
         store = SnapshotStore(home() / "snapshots" / project.id)
         self.snapshots.set_store(store, project.name, project.snapshots.in_sidebar)
         self._show_commands()
+        self._show_scripts()
 
     def _show_commands(self) -> None:
         """The catalog has changed. Shortcuts that can't be used are reported, not dropped silently."""
-        self.browser.set_source(lambda: self.project.commands)
+        self.command_buttons.set_commands(self.project.commands)
         for shortcut in self._shortcuts:
             shortcut.setEnabled(False)
             shortcut.deleteLater()
@@ -352,7 +370,6 @@ class MainWindow(QMainWindow):
         return True
 
     def save_project(self) -> None:
-        self._store_connection()
         if self._save_project():
             self.command_panel.show_info(f"Saved {self.file.path}")
 
@@ -371,7 +388,6 @@ class MainWindow(QMainWindow):
     def _switch(self, file: ProjectFile) -> None:
         self.close_playback()
         self.stop_recording()
-        self._store_connection()
         self.file = file
         self.terminal.clear_terminal()  # the screen belongs to another device
         self._show_project()
@@ -416,7 +432,6 @@ class MainWindow(QMainWindow):
 
     def save_as(self, path: Path) -> None:
         old = self.file
-        self._store_connection()
         # A project of its own, with its own name and history.
         project = replace(old.project, id=str(uuid.uuid4()), name=path.stem)
         self.file = replace(old, path=path, project=project, keep_backup=False)
@@ -468,7 +483,7 @@ class MainWindow(QMainWindow):
         path = home() / "recordings" / name
         header = {
             "project": {"id": self.project.id, "name": self.project.name},
-            "transport": f"{self.connection.kind} {self.connection.target}",
+            "transport": f"{kind_of(self.project)} {target_of(self.project)}",
             "terminal": {"cols": self._screen.cols, "rows": self._screen.rows},
         }
         if self.controller.start_recording(path, header, self.project.snapshots):
@@ -569,10 +584,11 @@ class MainWindow(QMainWindow):
         self.command_panel.input.setFocus()
 
     def _set_live(self, live: bool) -> None:
-        """The playback takes the place of the connection."""
-        for widget in (self.connection, self.command_panel):
-            widget.setEnabled(live)
-        self.connection.setVisible(live)
+        """During a playback nothing can be connected or sent."""
+        self.command_panel.setEnabled(live)
+        self.command_buttons.setEnabled(live)
+        self._show_connection()
+        self._show_script()
         self.playback_bar.setVisible(not live)
         self._show_recording()
 
@@ -680,18 +696,6 @@ class MainWindow(QMainWindow):
             return "<p>(damaged)</p>"
         return self.terminal.screen_html(screen)
 
-    def _minimize_sidebars(self) -> None:
-        minimized = self._minimize_action.isChecked()
-        for sidebar in self.sidebars:
-            sidebar.set_minimized(minimized)
-
-    def _on_minimized(self, sidebar: Sidebar, minimized: bool) -> None:
-        """Tabbed sidebars share one column, so they are minimized and restored together."""
-        for other in self.tabifiedDockWidgets(sidebar):
-            if isinstance(other, Sidebar):
-                other.set_minimized(minimized)
-        self._minimize_action.setChecked(all(s.minimized for s in self.sidebars))
-
     # ------------------------------------------------------------------ settings
 
     def _edit_settings(self) -> None:
@@ -768,27 +772,115 @@ class MainWindow(QMainWindow):
     def _update_hint(self) -> None:
         self._hint.setText(TERMINAL_HINT if self.terminal.hasFocus() else INPUT_HINT)
 
+    # ------------------------------------------------------------------ scripts
+
+    def _show_scripts(self) -> None:
+        """The scripts of the project have changed."""
+        for action in self.script_actions:
+            self._script_menu.removeAction(action)
+            action.deleteLater()
+        self.script_actions = []
+        for script in self.project.scripts:
+            action = QAction("▶ " + script.name.replace("&", "&&"), self._script_menu)
+            action.triggered.connect(lambda _=False, script=script: self.run_script(script))
+            self._script_menu.insertAction(self._script_separator, action)
+            self.script_actions.append(action)
+        self._show_script()
+
+    def run_script(self, script: Script) -> None:
+        try:
+            lines = script.lines(self.project.commands)
+        except ValueError as e:
+            self.command_panel.show_error(f"{e}. Nothing was sent.")
+            return
+        self.runner.start(script, lines)
+
+    def stop_script(self) -> None:
+        if self.runner.script:
+            progress = self.runner.progress
+            self.runner.stop()
+            self.command_panel.show_info(f"Script stopped ({progress})")
+
+    def _show_script(self) -> None:
+        running = self.runner.script is not None
+        possible = self.player is None and self.controller.state is State.CONNECTED and not running
+        for action in self.script_actions:
+            action.setEnabled(possible)
+        self._stop_script_action.setEnabled(running)
+        self._script_label.setText(f"▶ {self.runner.progress}" if running else "")
+        for widget in (self._script_label, self.stop_script_button):
+            widget.setVisible(running)
+
+    def _manage_scripts(self) -> None:
+        title = f"Scripts of {self.project.name}"
+        manager = ScriptManager(title, self.project.scripts, self.project.commands, self)
+        if manager.exec() == QDialog.DialogCode.Accepted:
+            self.set_scripts(manager.scripts)
+
+    def set_scripts(self, scripts: list[Script]) -> None:
+        """A script that is running goes on as it was started."""
+        self.project.scripts = scripts
+        self._save_project()
+        self._show_scripts()
+
+    def _on_error(self, text: str) -> None:
+        """What follows in a script may depend on what failed, so any error ends it."""
+        if self.runner.script:
+            text += f" The script was stopped ({self.runner.progress})."
+            self.runner.stop()
+        self.command_panel.show_error(text)
+
     # ------------------------------------------------------------------ connection
 
-    def _toggle_connection(self) -> None:
-        if self.controller.state is not State.DISCONNECTED:
-            self.controller.disconnect_from()
+    def connection_dialog(self) -> ConnectionDialog:
+        used = self.settings.identifiers("tx"), self.settings.identifiers("rx")
+        return ConnectionDialog(self.project, self.file.loaded_can, *used, self)
+
+    def edit_connection(self) -> None:
+        dialog = self.connection_dialog()
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.set_connection(dialog)
+
+    def set_connection(self, dialog: ConnectionDialog) -> None:
+        dialog.apply_to(self.project)
+        self._save_project()
+        self._show_connection()
+        if dialog.connect_after:
+            self.connect_device()
+
+    def connect_device(self) -> None:
+        if self.controller.state is not State.DISCONNECTED or self.player:
             return
         if self.file.problems:
             self.command_panel.show_error(
                 "Not connected. Correct the project file first: " + self.file.problems[0]
             )
             return
-        try:
-            transport = self._transport()
-        except ValueError as e:
-            self.command_panel.show_error(str(e))
+        project = self.project
+        if kind_of(project) == TCP:
+            self._connect_to(TcpTransport(project.tcp))
             return
-        self._store_connection()
-        if isinstance(transport, CanTransport):
-            for name, text in zip(("tx", "rx"), self.connection.identifiers, strict=True):
-                self.settings.add_identifier(name, text)
-            self.connection.set_identifiers(self.settings.identifiers("tx"), self.settings.identifiers("rx"))
+        if not project.can.net and not project.can.channel:
+            self.edit_connection()  # nothing was ever chosen
+            return
+        if not project.can.net:
+            adapter = connected_adapter(project.can)
+            if adapter is None:
+                self.command_panel.show_error(
+                    f"Not connected: the adapter of the project ({project.can.channel}) was not found. "
+                    "Plug it in, or choose another one in Connection > Settings."
+                )
+                return
+            if (adapter.channel, adapter.device_id) != (project.can.channel, project.can.device_id):
+                project.can = replace(project.can, channel=adapter.channel, device_id=adapter.device_id)
+                self._save_project()
+        can = project.can
+        self.settings.add_identifier("tx", identifier_entry(can.tx_id, can.tx_extended))
+        self.settings.add_identifier("rx", identifier_entry(can.rx_id, can.rx_extended))
+        self.can_status.set_config(can)
+        self._connect_to(CanTransport(can, self._channel))
+
+    def _connect_to(self, transport: TcpTransport | CanTransport) -> None:
         self.controller.connect_to(transport)
         self.command_panel.input.setFocus()
 
@@ -796,57 +888,44 @@ class MainWindow(QMainWindow):
         """One try, if that is set and a project was loaded."""
         if not self._appearance.connect_at_start or not self.file.path.exists():
             return
-        if self.connection.connect_button.isEnabled():
-            self._toggle_connection()
+        can = self.project.can
+        if kind_of(self.project) == CAN and not can.net and not can.channel:
+            self.command_panel.show_error("Not connected at start: choose a net or an adapter first.")
         else:
-            self.command_panel.show_error("Not connected at start: the adapter of the project was not found.")
+            self.connect_device()
 
-    def _transport(self) -> TcpTransport | CanTransport:
-        bar, project = self.connection, self.project
-        if bar.kind == TCP:
-            return TcpTransport(bar.tcp(project.tcp))
-        config = bar.can(project.can)
-        self.can_status.set_config(config)
-        return CanTransport(config, self._channel)
-
-    def _show_bus(self) -> None:
-        self.can_status.setVisible(self.connection.kind == CAN)
-
-    def _store_connection(self) -> None:
-        """What the connection bar shows belongs to the project, also without connecting."""
-        bar, project = self.connection, self.project
-        before = project.transport, project.tcp, project.can
-        project.transport = bar.kind
-        with contextlib.suppress(ValueError):  # invalid input is not stored
-            project.tcp = bar.tcp(project.tcp)
-        with contextlib.suppress(ValueError):
-            project.can = bar.can(project.can)
-        if (project.transport, project.tcp, project.can) != before:
-            self._save_project()
-        self._mark_loaded()
-
-    def _mark_loaded(self) -> None:
-        """Bold are the identifiers as the project was loaded, not as it was saved since."""
-        self.connection.mark_stored(self.file.loaded_can or self.project.can)
-
-    def _on_state(self, state: State) -> None:
-        name = f"{self.connection.kind.upper()}: "
+    def _show_connection(self) -> None:
+        """What the project connects to, and what can be done now."""
+        state, kind, target = self.controller.state, kind_of(self.project), target_of(self.project)
+        name = f"{kind.upper()}: "
         self._connection_summary.setText(
             {
-                State.DISCONNECTED: "○ Not connected",
-                State.CONNECTING: f"◌ {name}connecting to {self.connection.target}",
-                State.CONNECTED: f"● {name}connected to {self.connection.target}",
+                State.DISCONNECTED: f"○ Not connected ({name}{target})",
+                State.CONNECTING: f"◌ {name}connecting to {target}",
+                State.CONNECTED: f"● {name}connected to {target}",
             }[state]
         )
         # The bus needs the space; Help > Keyboard Shortcuts shows them.
-        self._hint.setVisible(state is not State.CONNECTED or self.connection.kind != CAN)
-        self.connection.set_state(state)
-        self.controller.note("link", state=state.name.lower(), to=self.connection.target)
-        if state is State.DISCONNECTED and self.connection.kind == CAN:
-            self.connection.refresh()  # an adapter may be gone or have another channel name now
+        self._hint.setVisible(state is not State.CONNECTED or kind != CAN)
+        self.can_status.setVisible(kind == CAN)
+        idle = state is State.DISCONNECTED and self.player is None
+        self.connect_action.setEnabled(idle)
+        # Nothing can be changed while there is a connection, so that there is only ever one.
+        self.connection_settings_action.setEnabled(idle)
+        self.disconnect_action.setEnabled(state is not State.DISCONNECTED)
+
+    def _on_state(self, state: State) -> None:
+        if state is State.DISCONNECTED:
+            self.runner.stop()
+        self._show_connection()
+        self._show_script()
+        self.controller.note("link", state=state.name.lower(), to=target_of(self.project))
+
+    def _send_line(self, command: str) -> bool:
+        return self.controller.send(command + LINE_ENDINGS[self.project.line_ending])
 
     def _on_submitted(self, command: str) -> None:
-        if self.controller.send(command + LINE_ENDINGS[self.project.line_ending]):
+        if self._send_line(command):
             self.command_panel.accepted(command)
 
     def _on_shortcut(self, command: Command) -> None:
@@ -857,28 +936,27 @@ class MainWindow(QMainWindow):
             self.command_panel.load(command.command)
 
     def _send_at_once(self, command: str) -> None:
-        """From the sidebar, the history or a shortcut. What is being typed stays.
+        """From a button, the history or a shortcut. What is being typed stays.
 
         A command with placeholders has to be filled in first.
         """
         if PLACEHOLDER.search(command):
             self.command_panel.load(command)
             return
-        if self.controller.send(command + LINE_ENDINGS[self.project.line_ending]):
+        if self._send_line(command):
             self.command_panel.remember(command)
         self.command_panel.input.setFocus()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self.close_playback()
         self.stop_recording()
-        self._store_connection()
         self.controller.disconnect_from()
         self._channel.close()
-        self.settings.save_window(self.saveGeometry(), self.saveState())
-        for sidebar in self.sidebars:
-            docked = sidebar.isVisible() and not sidebar.minimized and not sidebar.isFloating()
-            width = sidebar.width() if docked else sidebar.width_before
-            self.settings.save_sidebar(sidebar.objectName(), sidebar.minimized, width)
+        self.settings.save_window(self.saveGeometry(), self.saveState(_WINDOW_STATE))
+        sidebar = self.snapshot_sidebar
+        docked = sidebar.isVisible() and not sidebar.minimized and not sidebar.isFloating()
+        width = sidebar.width() if docked else sidebar.width_before
+        self.settings.save_sidebar(sidebar.objectName(), sidebar.minimized, width)
         super().closeEvent(event)
 
 

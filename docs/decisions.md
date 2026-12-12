@@ -11,7 +11,7 @@ Statuses:
 |---|---|---|
 | 001 | Own byte parser, grid from `pyte.Screen` | Superseded by 015 |
 | 002 | python-can for PCAN | Accepted |
-| 003 | No PCAN net support | Accepted |
+| 003 | No PCAN net support | Superseded by 026 |
 | 004 | Raw CAN framing only, behind a codec | Accepted |
 | 005 | One process, one reader thread for CAN | Accepted |
 | 006 | Strict alias resolution; completion inserts the actual command | Accepted |
@@ -29,11 +29,15 @@ Statuses:
 | 018 | No sessions | Accepted |
 | 019 | An adapter is identified by its device ID | Accepted |
 | 020 | Windows program with PyInstaller, as a folder | Accepted |
-| 021 | One click semantics: a left click sends, a right click inserts | Accepted |
+| 021 | One click semantics: a left click sends, a right click inserts | Accepted; sidebar superseded by 029 |
 | 022 | Completion learns words from the history; Enter accepts a suggestion | Accepted |
 | 023 | Display pause through a frozen copy of the screen | Accepted |
-| 024 | F1 to F12 belong to the commands | Accepted |
+| 024 | F1 to F12 belong to the commands | Accepted; Ctrl+F3 and Ctrl+F4: 027 |
 | 025 | Snapshots per project, kept until deleted, in their own sidebar | Accepted |
+| 026 | PCAN nets only with an option, otherwise PCAN-Basic | Accepted |
+| 027 | The connection is in the menu and a dialog, not in a tool bar | Accepted |
+| 028 | Scripts: commands with waits, stored in the project | Accepted |
+| 029 | Commands as buttons at the bottom, no command sidebar | Accepted |
 
 ## Deviations from the spec
 
@@ -44,7 +48,6 @@ Statuses:
 | §5.4, §6.2 alias handling | Stricter, so a device command is never altered | 006 |
 | §6, §7 placeholders "for future extensibility" | In v1, because §5.1 asks for them | 006 |
 | §8 `connect`/`disconnect` | Named `open`/`close`; the names collide with `QObject` | – |
-| §9.2 optional PCAN nets | Left out | 003 |
 | §9.3 CAN FD | Prepared, not in v1 | 004 |
 | §11 detect lost messages | Not possible with raw framing; only overruns and bus errors | 004 |
 | §6.2 example: `sta` suggests `stop` | Not suggested; `motor stop` doesn't contain `sta` | – |
@@ -114,7 +117,7 @@ Conflicts inside the spec, and how they are resolved:
 - If the workarounds grow, use python-can's bundled PEAK binding directly. Only `transport/pcan.py` changes.
 
 ## ADR-003: No PCAN net support
-**Status:** Accepted, 2026-12-02. Spec §9.2 and §22.4 make nets optional.
+**Status:** Superseded by ADR-026, 2026-12-12. Spec §9.2 and §22.4 make nets optional.
 
 **Decision**
 - Channels only. No net selection and no capability layer for it.
@@ -459,3 +462,64 @@ Conflicts inside the spec, and how they are resolved:
 
 **Alternatives**
 - A text file per snapshot (planned first): no colours, can't be shown again.
+
+## ADR-026: PCAN nets only with an option, otherwise PCAN-Basic
+**Status:** Accepted, 2026-12-12 (user). Supersedes ADR-003.
+
+**Decision**
+- termy uses PCAN-Basic. Existing PCAN nets can be used as well if a folder with the code for them is given at the start (README).
+- That code is not part of this repository, its dependencies or the Windows program.
+- termy never creates, changes or removes a net, and never replaces a missing one by another (ADR-019).
+
+**Why**
+- Several programs can share one adapter through a net.
+
+## ADR-027: The connection is in the menu and a dialog, not in a tool bar
+**Status:** Accepted, 2026-12-12 (user, after the tool used before). Replaces the tool bar of ADR-016.
+
+**Decision**
+- Menu Connection: Connect, Disconnect, Settings. The dialog has a tab for PCAN and one for TCP/IP; the tab that is shown is
+  the one that is used. **Connect** in the dialog takes the settings over and connects.
+- The status bar always shows what the project connects to.
+- The settings can't be changed while connected, as before.
+- Ctrl+F3 connects and Ctrl+F4 disconnects, as in the old tool (user, D22). This is an exception to "termy uses no F key" in
+  ADR-024; F1 to F12 without modifiers still belong to the commands alone.
+
+**Consequences**
+- Changes are stored with OK instead of at once. Cancel discards them.
+- The adapter is searched when connecting, not when a connection has ended.
+
+## ADR-028: Scripts: commands with waits, stored in the project
+**Status:** Accepted, 2026-12-12 (the user asked for sequences of commands with a delay per command, stored and editable; the
+details below were left to the implementation).
+
+**Decision**
+- A script is a name, a number of repetitions (0: until stopped) and steps of a command and the wait after it.
+- Aliases are resolved and placeholders checked for all steps before the first is sent.
+- One script at a time, started from the menu. Any error of the connection ends it, also one caused by a command typed
+  meanwhile.
+- A script with an invalid step in the file is left out as a whole and reported.
+- What a script sends is not added to the history; repetitions would flood it.
+
+**Why**
+- A part of a sequence can do harm, e.g. a start without the stop. So it is checked first and never sent in pieces that were
+  already known to be wrong.
+
+**Alternatives**
+- A script language with conditions, or steps that wait for a text of the device: not asked for. A step can get more fields
+  later.
+
+## ADR-029: Commands as buttons at the bottom, no command sidebar
+**Status:** Accepted, 2026-12-12 (user, after the tool used before). Supersedes the command sidebar of ADR-021; its click
+semantics stay.
+
+**Decision**
+- The commands are buttons below the input, in the order of the catalog and in as many rows as needed, with the shortcut in
+  the text. Without commands the bar is not there.
+- They are configured only in the menu Configuration, as are the scripts.
+- The snapshot sidebar stays and is hidden until the user shows it (Ctrl+B).
+
+**Consequences**
+- Category and search are no longer visible outside the command manager. The description is in the tooltip.
+- The buttons are above the status bar, not below it as in the old tool: Qt's main window keeps the status bar at the bottom.
+- The saved arrangement of docks is ignored once after the update.

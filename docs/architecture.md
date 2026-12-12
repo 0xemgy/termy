@@ -15,7 +15,7 @@ termy connects to one device at a time, shows its VT100 output on a character gr
 ```
  TCP ──── TcpTransport (QTcpSocket) ───────┐
                                            ├── RxChunk ──► Controller
- PCAN ─── CanTransport (reader thread) ────┘                 │
+ PCAN ─── CanTransport (reader thread) ────┘                 │   (own channel or net)
             └ CanStreamCodec                                 ├─ 1. Recorder ────► .termyrec
                                                              ├─ 2. Terminal (parser + screen) ──► TerminalWidget
                                                              └─ 3. RefreshDetector ──► snapshot event
@@ -35,6 +35,7 @@ src/termy/
     core/                    no Qt
         commands.py          Command, placeholders, catalog, resolution
         history.py           command history, navigation, search
+        scripts.py           Script, Step: commands with waits
         completion.py        suggestions: whole commands, and words learned from the history
         files.py             termy home, atomic writing
         project.py           Project, validation, migration
@@ -55,17 +56,21 @@ src/termy/
         tcp.py
         can.py               CanTransport: byte stream over a PCAN channel
         pcan.py              channel enumeration, reader thread, bus status
+        nets.py              optional PCAN nets: loads their code from a given folder (ADR-026)
     ui/
         can_status.py        bus in the status bar; popup with details, bus-off reset, counter reset
         identifier_box.py    CAN identifier with the ones used before
-        connection_bar.py    choice of TCP or CAN, its settings, one Connect button
+        connection_dialog.py net, own channel or TCP, and their settings
         main_window.py       window, menus, status bar, hint bar
         shortcuts.py         termy's fixed shortcuts: hint bar and overview
         controller.py        Controller: transport, terminal and recorder meet
         player.py            Player, playback bar
         terminal_widget.py   painting, selection, clipboard
         command_panel.py     history strip, input line, Send button, popup
-        command_manager.py   command manager (dialog), command browser (sidebar content)
+        script_manager.py    script manager (dialog)
+        script_runner.py     sends a script step by step
+        command_manager.py   command manager (dialog)
+        command_buttons.py   the commands as buttons below the input
         sidebar.py           dock that minimizes to a narrow rail
         snapshot_panel.py    snapshot sidebar: list, view, copy, save, delete
         dialogs.py           project and application settings
@@ -92,8 +97,9 @@ Frozen dataclasses with explicit validation. No validation library.
 | `Command` | `command`, `alias`, `description`, `category`, `shortcut` (F1–F12), `enabled`, `shortcut_sends` (None: the setting) |
 | `TerminalConfig` | `cols=80`, `rows=23`, `scrollback=2000`, `encoding`, font, colours, cursor |
 | `TcpConfig` | `host`, `port`, `timeout_ms`, `auto_reconnect`, `rx_buffer` |
-| `CanConfig` | `channel`, `device_id`, `bitrate`, `tx_id`, `tx_extended`, `rx_id`, `rx_extended` |
-| `Project` | `schema`, `version`, `id` (UUID), `name`, `description`, `terminal`, `transport`, `tcp`, `can`, `line_ending`, `local_echo`, `snapshots`, `commands` |
+| `CanConfig` | `net` (empty: own channel), `channel`, `device_id`, `bitrate`, `tx_id`, `tx_extended`, `rx_id`, `rx_extended` |
+| `Project` | `schema`, `version`, `id` (UUID), `name`, `description`, `terminal`, `transport`, `tcp`, `can`, `line_ending`, `local_echo`, `snapshots`, `commands`, `scripts` |
+| `Script`, `Step` | `name`, `repeat` (0: until stopped), `steps`; `command`, `wait_ms` |
 | snapshot data | size, cursor, rows as runs of (text, attributes) (`term/snapshot.py`) |
 | `Snapshot` | time taken, reason, the snapshot data, whether it is also in a recording, its file (`core/snapshots.py`) |
 
@@ -119,8 +125,8 @@ class Transport(QObject):
     def send(self, data: bytes) -> bool: ...  # False: nothing was sent; the reason follows in `error`
 ```
 
-There is **one connection at a time**, TCP or CAN. The transport is chosen in the tool bar and can only be changed while
-disconnected.
+There is **one connection at a time**, TCP or CAN. The transport is chosen in the connection dialog (ADR-027) and can only
+be changed while disconnected.
 
 `open`/`close` replace the spec's `connect`/`disconnect`, because those names collide with `QObject`.
 
@@ -231,7 +237,7 @@ Three layers: **parser** (bytes to actions), **screen** (grid and state), **widg
 - **Tab, Shift+Tab, Up and Down** move through the suggestions and preview them in the input. **Enter** with the list
   open takes the suggestion and closes the list; with the list closed it sends what the input shows. **Esc** closes the
   popup and restores the typed text.
-- **Sidebar and history** share their clicks (ADR-021): left sends, right puts the command into the input. Disabled
+- **Buttons and history** share their clicks (ADR-021): left sends, right puts the command into the input. Disabled
   commands are greyed out and never sent from there.
 - **Quick add:** Ctrl+D adds the line to the catalog without a dialog. termy can't know whether a command worked, so this
   stays the user's decision.
@@ -241,6 +247,13 @@ Three layers: **parser** (bytes to actions), **screen** (grid and state), **widg
   have no times.
 - **Shortcuts** of termy are fixed and listed in `ui/shortcuts.py`. A one-line hint bar shows those of the focused widget;
   Help → Keyboard Shortcuts shows all, with the project's command shortcuts. Commands may only use F1 to F12 (ADR-024).
+
+**Scripts** (ADR-028)
+- `ScriptRunner` sends the lines with a single-shot timer, so the window never blocks. The wait counts from sending a step.
+- The lines are fixed at the start: aliases resolved, placeholders checked. Changing the script or the catalog meanwhile
+  has no effect on a script that is running.
+- It ends with the last step, by the user, when a line can't be sent, with any error of the controller, and when the
+  connection ends.
 
 ## 8. Project file (`.termy`)
 
@@ -267,6 +280,12 @@ One JSON file per project, with stable order and indentation, so it can be versi
     { "command": "motor start", "alias": "start", "category": "Motor", "shortcut": "F2", "shortcut_sends": true },
     { "command": "motor reset", "enabled": false },
     { "command": "digital_in set <name> <value>" }
+  ],
+  "scripts": [
+    { "name": "Warm up", "repeat": 1, "steps": [
+      { "command": "start", "wait_ms": 2000 },
+      { "command": "motor stop", "wait_ms": 0 }
+    ] }
   ]
 }
 ```
@@ -278,7 +297,9 @@ One JSON file per project, with stable order and indentation, so it can be versi
   until the file is corrected. The first save keeps the original as `.bak`.
 - **Older versions** are migrated step by step, also with a `.bak`. **Newer versions** open read-only. A file that is
   no project at all is never overwritten.
-- What the connection bar shows belongs to the project, also without connecting. Invalid input is not stored.
+- The connection settings are stored with OK in their dialog. Invalid input in the tab that is not chosen is ignored.
+- `can.net` names a PCAN net. Without it, `channel` and `bitrate` are used.
+- A script with an invalid step is left out as a whole.
 - termy saves by itself after every change. Without an argument it opens the last project, or `default.termy` in termy
   home.
 - The defaults up to version 2 were TCP, 500 kbit/s and CRLF. The migration writes them where they are missing, so that
@@ -287,7 +308,7 @@ One JSON file per project, with stable order and indentation, so it can be versi
 - **Save As** makes a project of its own, with a new id and therefore its own, empty history.
 - Commands are exported and imported as `termy-commands` JSON; a whole project can be imported, too.
 - Saving is atomic (temporary file plus `os.replace`).
-- `enabled`, `shortcut_sends` and `snapshots.in_sidebar` are written only when they differ from the default, so the
+- `enabled`, `shortcut_sends`, `snapshots.in_sidebar`, `can.net` and `scripts` are written only when they differ from the default, so the
   version stays 3 and older termy keeps them as unknown fields.
 - The CAN identifiers shown in bold are those loaded with the project. Saving doesn't change them.
 - `PCAN_USBBUS1` can mean another adapter after plugging in again. The adapter is found by `device_id` if that is unique
@@ -355,5 +376,5 @@ switches it off. The snapshot sidebar lists them, newest first; copied or saved,
 | The real device is untested | Hardware checklist in phase 4 |
 | Two adapters with the same device ID can't be told apart | Give them different IDs with PEAK's tools; ADR-019 |
 | Fast TCP data overloads the parser | Time budget and back-pressure |
-| Another PCAN-Basic program owns the channel | Shown as occupied in the channel list; clear error on connect |
+| Another program or a net owns the channel | Shown as in use in the channel list; clear error on connect |
 | Long recordings are slow to fast-forward | Snapshots display without replay; optimise only if it hurts in practice |

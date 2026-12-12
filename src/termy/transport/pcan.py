@@ -20,6 +20,7 @@ from can.interfaces.pcan.pcan import PcanBus
 from PySide6.QtCore import QObject, Signal
 
 from termy.can.bus_load import BusLoad
+from termy.transport.nets import open_net as open_registered_net
 
 log = logging.getLogger(__name__)
 
@@ -31,7 +32,6 @@ _BUS_LIGHT, _BUS_HEAVY, _BUS_OFF, _BUS_PASSIVE = 0x04, 0x08, 0x10, 0x40000
 _LOST = 0x1C00 | 0x4000000  # invalid handle or hardware, not initialized
 _PASSIVE_LIMIT = 128
 _WARNING_LIMIT = 96  # of the TX error counter: only failing to send raises it
-_ACK_TIME = 0.5  # s in which a frame has to be acknowledged
 _FAILING_TICKS = 2  # in a row with error frames; a high counter alone may be left from earlier
 _BATCH = 64  # frames per signal
 _ERRORS_KEPT = 2.0  # s after which error counters without a new error frame are no longer shown
@@ -92,7 +92,15 @@ class BusStats:
 
 
 class Device(Protocol):
-    """What PcanChannel needs of an opened channel. Replaced in tests."""
+    """What PcanChannel needs of an opened channel or net. Replaced in tests."""
+
+    ack_time: float  # s in which a frame has to be acknowledged
+    bitrate: int
+
+    @property
+    def sending_fails(self) -> bool:
+        """The device knows by itself that frames are not acknowledged, without error frames."""
+        ...
 
     def recv(self, timeout: float) -> can.Message | None: ...
 
@@ -106,6 +114,9 @@ class Device(Protocol):
 
 
 class PcanDevice:
+    ack_time = 0.5
+    sending_fails = False  # error frames tell
+
     def __init__(self, channel: str, bitrate: int, device_id: int | None = None) -> None:
         """With a device ID, the channel has to belong to that adapter. Nothing is opened otherwise."""
         if device_id is not None and (found := device_id_of(channel)) != device_id:
@@ -115,6 +126,7 @@ class PcanDevice:
             )
         if bitrate not in PCAN_BITRATES:  # python-can would silently use 500 kbit/s
             raise ValueError(f"{bitrate} bit/s is not supported by PCAN")
+        self.bitrate = bitrate
         self._bus = PcanBus(channel=channel, bitrate=bitrate)
         # Status messages would arrive as data frames.
         self._set(basic.PCAN_ALLOW_STATUS_FRAMES, False)
@@ -141,14 +153,15 @@ class PcanDevice:
 
 
 class PcanChannel(QObject):
-    """One PCAN channel. A thread reads it until `close`.
+    """One PCAN channel or net. A thread reads it until `close`.
 
     Error frames carry the error counters, but an unacknowledged frame causes thousands per second. After
     the first one they are switched off until the next tick.
 
     Frames that nobody acknowledges would be sent much later, as soon as a device appears. They are discarded
     by reopening the channel. For the same reason, the channel is closed at bus-off until the user resets: the
-    controller recovers by itself and would send what is waiting (docs/pcan.md).
+    controller recovers by itself and would send what is waiting (docs/pcan.md). On a net that another program
+    uses as well, reopening discards nothing.
     """
 
     opened = Signal()
@@ -162,9 +175,11 @@ class PcanChannel(QObject):
         self,
         open_device: Callable[[str, int, int | None], Device] = PcanDevice,
         parent: QObject | None = None,
+        open_net: Callable[[str], Device] = open_registered_net,
     ) -> None:
         super().__init__(parent)
         self._open_device = open_device
+        self._open_net = open_net
         self._lock = threading.Lock()  # protects _device, _stats and _load
         self._device: Device | None = None
         self._thread: threading.Thread | None = None
@@ -179,12 +194,14 @@ class PcanChannel(QObject):
         bitrate: int,
         device_id: int | None = None,
         own: tuple[int, bool] | None = None,
+        net: str = "",
     ) -> None:
         """Returns at once; `opened` or `closed` follows.
 
         Channel names change when adapters are unplugged. With a device ID, the channel is never opened, or
         reopened after a reset or a discard, on another adapter. `own` is an identifier and whether it is
-        extended; its frames are counted in `BusStats.rx_own`.
+        extended; its frames are counted in `BusStats.rx_own`. With `net`, that net is used instead of the
+        channel, with its own bitrate.
         """
         if self._thread and self._thread.is_alive():
             raise RuntimeError("the channel is already open")
@@ -192,7 +209,10 @@ class PcanChannel(QObject):
         self._stop.clear()
         self._reset.clear()
         self._thread = threading.Thread(
-            target=self._run, args=(channel, bitrate, device_id), name=f"pcan {channel}", daemon=True
+            target=self._run,
+            args=(channel, bitrate, device_id, net),
+            name=f"pcan {net or channel}",
+            daemon=True,
         )
         self._thread.start()
 
@@ -233,16 +253,18 @@ class PcanChannel(QObject):
 
     # ------------------------------------------------------------------ reader thread
 
-    def _run(self, channel: str, bitrate: int, device_id: int | None) -> None:
+    def _run(self, channel: str, bitrate: int, device_id: int | None, net: str) -> None:
+        self._address = channel, bitrate, device_id
+        self._net = net
         reason = ""
         try:
-            self._connect(channel, bitrate, device_id)
+            self._connect()
             self.opened.emit()
             while not self._stop.is_set():
                 if self._reset.is_set():
                     self._disconnect()
                     self._reset.clear()
-                    self._connect(channel, bitrate, device_id)
+                    self._connect()
                     self.was_reset.emit()
                 if self._device is None:  # bus-off: wait for the user
                     self._stop.wait(TICK)
@@ -252,23 +274,22 @@ class PcanChannel(QObject):
                     self._tick()
         except (can.CanError, OSError, ValueError) as e:
             reason = str(e)
-            log.warning("%s: %s", channel, e)
+            log.warning("%s: %s", net or channel, e)
         finally:
             self._disconnect()
             with self._lock:
                 self._stats = BusStats()
             self.closed.emit(reason)
 
-    def _connect(self, channel: str, bitrate: int, device_id: int | None) -> None:
-        self._address = channel, bitrate, device_id
+    def _connect(self) -> None:
         self._open()
         with self._lock:
-            self._load = BusLoad(bitrate)
             self._stats = BusStats()
 
     def _open(self) -> None:
-        device = self._open_device(*self._address)
+        device = self._open_net(self._net) if self._net else self._open_device(*self._address)
         with self._lock:
+            self._load = BusLoad(device.bitrate)
             self._device = device
             self._sent_at = None
         device.set_error_frames(True)
@@ -354,7 +375,7 @@ class PcanChannel(QObject):
         self._last_tick, self._next_tick = now, now + TICK
         if stats.state is BusState.OFF:
             self._disconnect()
-        elif self._unacknowledged(now, stats):
+        elif self._unacknowledged(device, now, stats):
             self._disconnect()
             self._open()
             self.discarded.emit()
@@ -363,11 +384,12 @@ class PcanChannel(QObject):
             device.set_error_frames(True)
         self.stats.emit(stats)
 
-    def _unacknowledged(self, now: float, stats: BusStats) -> bool:
+    def _unacknowledged(self, device: Device, now: float, stats: BusStats) -> bool:
         """Frames have been waiting for too long, and the controller still fails to send them."""
-        failing = (stats.tx_errors or 0) >= _WARNING_LIMIT and self._error_ticks >= _FAILING_TICKS
+        counted = (stats.tx_errors or 0) >= _WARNING_LIMIT and self._error_ticks >= _FAILING_TICKS
+        failing = counted or device.sending_fails
         with self._lock:
-            if self._sent_at is None or now - self._sent_at < _ACK_TIME:
+            if self._sent_at is None or now - self._sent_at < device.ack_time:
                 return False
             self._sent_at = None
         return failing

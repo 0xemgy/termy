@@ -48,7 +48,7 @@ CLICK_HELP = "Left click: send · Right click: put into the input"
 
 
 def click_kind(button: Qt.MouseButton) -> str:
-    """What a click on a command does, in the sidebar and in the history alike (ADR-021)."""
+    """What a click on a command does, on its button and in the history alike (ADR-021)."""
     return {Qt.MouseButton.LeftButton: SEND, Qt.MouseButton.RightButton: INSERT}.get(button, "")
 
 

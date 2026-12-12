@@ -1,0 +1,136 @@
+"""The commands of the project as buttons at the bottom of the window (ADR-029)."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QMouseEvent, QResizeEvent
+from PySide6.QtWidgets import QLayout, QLayoutItem, QPushButton, QWidget
+
+from termy.core.commands import Command
+from termy.ui.command_panel import CLICK_HELP, SEND, click_kind
+
+_LONGEST = 30  # characters of a name on a button
+
+
+class _Flow(QLayout):
+    """From left to right, as many rows as it takes."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self._items: list[QLayoutItem] = []
+        self.setContentsMargins(4, 0, 4, 4)
+        self.setSpacing(2)
+
+    def addItem(self, item: QLayoutItem) -> None:
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int) -> QLayoutItem | None:  # type: ignore[override]
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int) -> QLayoutItem | None:  # type: ignore[override]
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def height_for(self, width: int) -> int:
+        return self._arrange(QRect(0, 0, width, 0), move=False)
+
+    def setGeometry(self, rect: QRect) -> None:
+        super().setGeometry(rect)
+        self._arrange(rect, move=True)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        return size.grownBy(self.contentsMargins())
+
+    def _arrange(self, rect: QRect, move: bool) -> int:
+        """Returns the height that is needed."""
+        area = rect.marginsRemoved(self.contentsMargins())
+        x, y, row_height = area.x(), area.y(), 0
+        for item in self._items:
+            size = item.sizeHint()
+            if x > area.x() and x + size.width() > area.x() + area.width():
+                x, y, row_height = area.x(), y + row_height + self.spacing(), 0
+            if move:
+                item.setGeometry(QRect(QPoint(x, y), size.boundedTo(QSize(area.width(), size.height()))))
+            x += size.width() + self.spacing()
+            row_height = max(row_height, size.height())
+        return y + row_height - rect.y() + self.contentsMargins().bottom()
+
+
+class CommandButton(QPushButton):
+    """Reports clicks with their button. The second click of a double-click doesn't count."""
+
+    used = Signal(str)  # SEND or INSERT
+
+    def __init__(self, command: Command, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        name = command.name if len(command.name) <= _LONGEST else command.name[: _LONGEST - 1] + "…"
+        key = f" ({command.shortcut})" if command.shortcut else ""
+        self.setText((name + key).replace("&", "&&"))
+        about = [command.command, command.description]
+        about.append(CLICK_HELP if command.enabled else "Disabled; Configuration > Commands enables it")
+        self.setToolTip("\n".join(line for line in about if line))
+        self.setStyleSheet("padding: 2px 6px; min-width: 0px;")
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # the input keeps it
+        self.setEnabled(command.enabled)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        self.setDown(bool(click_kind(event.button())))
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        event.accept()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        pressed = self.isDown()
+        self.setDown(False)
+        kind = click_kind(event.button())
+        if pressed and kind and self.rect().contains(event.position().toPoint()):
+            self.used.emit(kind)
+
+
+class CommandButtons(QWidget):
+    """In the order of the catalog. Without commands it takes no room."""
+
+    loaded = Signal(str)
+    send_requested = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.buttons: list[CommandButton] = []
+        self._flow = _Flow(self)
+        self.hide()
+
+    def set_commands(self, commands: Iterable[Command]) -> None:
+        for button in self.buttons:
+            self._flow.removeWidget(button)
+            button.hide()
+            button.deleteLater()
+        self.buttons = []
+        for command in commands:
+            button = CommandButton(command)
+            button.used.connect(lambda kind, text=command.command: self._on_used(kind, text))
+            self._flow.addWidget(button)
+            self.buttons.append(button)
+        self.setVisible(bool(self.buttons))
+        self._fit()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self._fit()
+
+    def _fit(self) -> None:
+        """Not by Qt's height for width: that makes the window high enough for the narrowest width."""
+        self.setFixedHeight(self._flow.height_for(self.width()))
+
+    def _on_used(self, kind: str, command: str) -> None:
+        (self.send_requested if kind == SEND else self.loaded).emit(command)

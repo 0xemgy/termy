@@ -67,7 +67,7 @@ class _Dialog(QDialog):
 
 
 class ProjectDialog(_Dialog):
-    """Host, port, channel and identifiers are in the connection bar."""
+    """Host, port, net, channel and identifiers are in the connection dialog."""
 
     def __init__(self, project: Project, parent: QWidget | None = None) -> None:
         super().__init__("Project Settings", parent)

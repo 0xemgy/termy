@@ -1,12 +1,11 @@
-"""Command manager (dialog) and command browser (sidebar)."""
+"""Command manager (dialog)."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtGui import QContextMenuEvent, QKeyEvent, QKeySequence, QMouseEvent, QPalette
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -19,15 +18,12 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
-    QTreeWidget,
-    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 from termy.core.commands import Catalog, Command
 from termy.core.project import ProjectError, export_commands, import_commands
-from termy.ui.command_panel import CLICK_HELP, INSERT, SEND, click_kind
 
 COLUMNS = ("command", "alias", "description", "category", "shortcut")  # columns with text
 ON_SHORTCUT, ENABLED = len(COLUMNS), len(COLUMNS) + 1
@@ -71,14 +67,15 @@ class CommandManager(QDialog):
         self.table.setHorizontalHeaderLabels([*(c.capitalize() for c in COLUMNS), "On shortcut", "On"])
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setStretchLastSection(False)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        # Only the last one fills the rest: a column in the middle that does can't be resized by the user.
+        header.setStretchLastSection(True)
         header.moveSection(ENABLED, 0)  # first on the screen, last in the code
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table.setColumnWidth(0, 260)
+        for column, width in enumerate((240, 90, 250, 100, 80)):
+            self.table.setColumnWidth(column, width)
         self.table.setColumnWidth(ENABLED, 36)
         self.table.horizontalHeaderItem(ENABLED).setToolTip(  # type: ignore[union-attr]
-            "Enabled. A disabled command is not sent by the sidebar or its shortcut, and not suggested."
+            "Enabled. A disabled command is not sent by its button or its shortcut, and not suggested."
         )
         self.table.horizontalHeaderItem(4).setToolTip("F1 to F12")  # type: ignore[union-attr]
         self.error = QLabel()
@@ -275,120 +272,3 @@ def _add(
     except ValueError as e:
         return str(e)
     return ""
-
-
-_COMMAND = Qt.ItemDataRole.UserRole
-
-
-class _Tree(QTreeWidget):
-    """Reports clicks with their button. The second click of a double-click doesn't count."""
-
-    clicked = Signal(object, str)  # QTreeWidgetItem, SEND or INSERT
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._double = False
-
-    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
-        self._double = True  # a double-click sends once, not twice
-
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        super().mouseReleaseEvent(event)
-        double, self._double = self._double, False
-        kind = click_kind(event.button())
-        item = self.itemAt(event.position().toPoint())
-        if kind and item and not double:
-            self.clicked.emit(item, kind)
-
-    def keyPressEvent(self, event: QKeyEvent) -> None:
-        item = self.currentItem()
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and item:
-            shift = event.modifiers() & Qt.KeyboardModifier.ShiftModifier
-            self.clicked.emit(item, INSERT if shift else SEND)
-        else:
-            super().keyPressEvent(event)
-
-    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
-        event.accept()  # the right click puts the command into the input; there is no menu
-
-    def event(self, event: QEvent) -> bool:
-        # Enter belongs to the tree, also if the window has a default button.
-        if (
-            event.type() == QEvent.Type.ShortcutOverride
-            and isinstance(event, QKeyEvent)
-            and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
-        ):
-            event.accept()
-            return True
-        return super().event(event)
-
-
-class CommandBrowser(QWidget):
-    """The catalog by category. A left click sends a command, a right click puts it into the input."""
-
-    loaded = Signal(str)
-    send_requested = Signal(str)
-    manage_requested = Signal()
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._catalog: Callable[[], Catalog] = Catalog
-        self.search = QLineEdit(placeholderText="Search")
-        self.search.setClearButtonEnabled(True)
-        self.search.textChanged.connect(self.refresh)
-        self.manage_button = QPushButton("Manage…")
-        self.manage_button.setToolTip("Add, change, disable and delete commands")
-        self.manage_button.clicked.connect(self.manage_requested)
-        self.tree = _Tree()
-        self.tree.setHeaderLabels(["Command", "Key", "Description"])
-        self.tree.setIndentation(12)
-        self.setMinimumWidth(200)
-        for column in (0, 1):
-            self.tree.header().setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-        self.tree.clicked.connect(self._on_clicked)
-        top = QHBoxLayout()
-        top.addWidget(self.search, 1)
-        top.addWidget(self.manage_button)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.addLayout(top)
-        layout.addWidget(self.tree)
-
-    def set_source(self, catalog: Callable[[], Catalog]) -> None:
-        self._catalog = catalog
-        self.refresh()
-
-    def refresh(self) -> None:
-        query = self.search.text().lower()
-        self.tree.clear()
-        groups: dict[str, list[Command]] = {}
-        for c in self._catalog():
-            groups.setdefault(c.category or "Other", []).append(c)
-        grey = self.palette().color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text)
-        for title, commands in groups.items():
-            found = [
-                c
-                for c in commands
-                if query in " ".join((c.name, c.command, c.shortcut, c.description)).lower()
-            ]
-            if not found:
-                continue
-            group = QTreeWidgetItem(self.tree, [title])
-            group.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            for c in found:
-                item = QTreeWidgetItem(group, [c.name, c.shortcut, c.description])
-                item.setData(0, _COMMAND, c.command)
-                if c.enabled:
-                    item.setToolTip(0, f"{c.command}\n{CLICK_HELP}")
-                else:
-                    item.setToolTip(0, f"{c.command}\nDisabled; Manage… enables it")
-                    for column in range(3):
-                        item.setForeground(column, grey)
-            group.setExpanded(True)
-
-    def _on_clicked(self, item: QTreeWidgetItem, kind: str) -> None:
-        command = item.data(0, _COMMAND)
-        found = self._catalog().by_command(command) if command else None
-        if found is None or not found.enabled:
-            return
-        (self.send_requested if kind == SEND else self.loaded).emit(command)
