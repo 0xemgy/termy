@@ -19,7 +19,7 @@ from termy.core.project import CanConfig, Project, ProjectError, ProjectFile, Tc
 
 CATALOG = Catalog(
     [
-        Command("motor start", "start", "Start the motor"),
+        Command("motor start", "start"),
         Command("get status", "status"),
         Command("motor stop", "stop"),
         Command("version"),
@@ -127,13 +127,6 @@ def test_what_is_typed_already_is_not_suggested() -> None:
     assert names("version") == []
 
 
-def test_disabled_commands_are_neither_suggested_nor_resolved() -> None:
-    catalog = Catalog([Command("motor start", "start", enabled=False), Command("motor stop", "stop")])
-    assert [s.name for s in suggest("mot", catalog)] == ["stop"]
-    assert resolve("start", catalog) == "start", "sent as typed"
-    assert resolve("motor start", catalog) == "motor start"
-
-
 # Newest last, as the history stores them.
 SENT = [
     "dio set led_status 1",
@@ -189,7 +182,7 @@ def test_repetitions_count_once_and_the_newest_first() -> None:
 
 
 def test_catalog_commands_teach_words_but_not_placeholders() -> None:
-    catalog = Catalog([Command("pump on fast"), Command("pump <speed>"), Command("pump off", enabled=False)])
+    catalog = Catalog([Command("pump on fast"), Command("pump <speed>")])
     assert words("pump ", [], catalog) == [("on", "pump on ")]
 
 
@@ -299,7 +292,6 @@ TCP: dict[str, Any] = {
     "port": 23,
     "timeout_ms": 5000,
     "auto_reconnect": True,
-    "rx_buffer": 65536,
     "x": 1,
 }
 FULL: dict[str, Any] = {
@@ -313,7 +305,6 @@ FULL: dict[str, Any] = {
         "rows": 30,
         "scrollback": 10,
         "encoding": "latin-1",
-        "origin_mode": False,
         "font": "Consolas",
     },
     "transport": "can",
@@ -323,7 +314,7 @@ FULL: dict[str, Any] = {
     "local_echo": True,
     "snapshots": {"on_clear": False, "idle_ms": 250, "marker": "\\x1b[6n", "x": 1},
     "commands": [
-        {"command": "motor start", "alias": "start", "category": "Motor", "shortcut": "F9"},
+        {"command": "motor start", "alias": "start", "category": "Motor"},
         {"command": "digital_in set <name> <value>"},
     ],
     "future": {"a": [1]},
@@ -346,41 +337,68 @@ def test_everything_survives_loading_and_saving(tmp_path: Path) -> None:
     assert not (tmp_path / "a.termy.bak").exists()
 
 
+def test_settings_of_older_versions_are_dropped(tmp_path: Path) -> None:
+    data = FULL | {
+        "terminal": FULL["terminal"] | {"origin_mode": True},
+        "tcp": FULL["tcp"] | {"rx_buffer": 1000},
+        "snapshots": FULL["snapshots"] | {"in_sidebar": False},
+        "commands": [
+            c | {"shortcut": "F9", "enabled": False, "shortcut_sends": True} for c in FULL["commands"]
+        ],
+    }
+    file = load(write(tmp_path / "a.termy", data))
+    assert file.problems == []
+    file.save()
+    assert json.loads(file.path.read_text(encoding="utf-8")) == FULL
+
+
+def test_the_history_knows_the_script(tmp_path: Path) -> None:
+    history = History(tmp_path / "h.json")
+    history.add("typed")
+    history.add("start", "Warm-up")
+    assert [(e.command, e.script) for e in History(tmp_path / "h.json").entries] == [
+        ("typed", ""),
+        ("start", "Warm-up"),
+    ]
+
+
 def test_missing_fields_get_defaults(tmp_path: Path) -> None:
     file = load(write(tmp_path / "bench.termy", {"schema": "termy-project", "version": 3}))
     p = file.project
     assert file.problems == []
     assert (p.name, p.terminal.cols, p.terminal.rows) == ("bench", 80, 23)
     assert (p.transport, p.can.bitrate, p.line_ending, p.local_echo) == ("can", 250_000, "CR", False)
-    assert p.terminal.origin_mode is False, "off by default, also in older files (user, 2026-12-03)"
 
 
-def test_enabled_and_shortcut_sends_are_written_only_when_set(tmp_path: Path) -> None:
-    project = Project("p")
-    for command in (
-        Command("plain"),
-        Command("off", enabled=False),
-        Command("sends", shortcut="F1", shortcut_sends=True),
-        Command("loads", shortcut="F2", shortcut_sends=False),
-    ):
-        project.commands.add(command)
-    file = ProjectFile(tmp_path / "p.termy", project)
+def test_what_a_key_does_is_written_only_when_it_does_not_send(tmp_path: Path) -> None:
+    file = ProjectFile(tmp_path / "a.termy", Project("A"))
+    file.project.commands = Catalog([Command("sends"), Command("loads", key_sends=False)])
     file.save()
-    written = json.loads(file.path.read_text(encoding="utf-8"))["commands"]
-    assert written == [
-        {"command": "plain"},
-        {"command": "off", "enabled": False},
-        {"command": "sends", "shortcut": "F1", "shortcut_sends": True},
-        {"command": "loads", "shortcut": "F2", "shortcut_sends": False},
-    ]
-    assert list(load(file.path).project.commands) == list(project.commands)
+    data = json.loads(file.path.read_text(encoding="utf-8"))
+    assert data["commands"] == [{"command": "sends"}, {"command": "loads", "shortcut_sends": False}]
+    assert [c.key_sends for c in load(file.path).project.commands] == [True, False]
+
+
+def test_the_first_twelve_commands_have_a_key() -> None:
+    catalog = Catalog(Command(f"c{i}") for i in range(14))
+    assert [key for key, _ in catalog.keys] == [f"F{i}" for i in range(1, 13)]
+
+
+def test_only_the_commands_of_scripts_can_be_cleared(tmp_path: Path) -> None:
+    history = History(tmp_path / "h.json")
+    history.add("typed")
+    history.add("start", "Warm-up")
+    history.clear(scripts_only=True)
+    assert history.commands == History(tmp_path / "h.json").commands == ["typed"]
+    history.clear()
+    assert History(tmp_path / "h.json").commands == []
 
 
 def test_invalid_command_flags_are_named(tmp_path: Path) -> None:
-    data = {"schema": "termy-project", "version": 3, "commands": [{"command": "a", "enabled": "no"}]}
+    data = {"schema": "termy-project", "version": 3, "commands": [{"command": "a", "shortcut_sends": "no"}]}
     file = load(write(tmp_path / "a.termy", data))
-    assert file.problems == ['commands[0].enabled: "no" is not valid']
-    assert next(iter(file.project.commands)).enabled
+    assert file.problems == ['commands[0].shortcut_sends: "no" is not valid']
+    assert next(iter(file.project.commands)).key_sends
 
 
 def test_the_can_settings_as_loaded_stay_when_saving(tmp_path: Path) -> None:
@@ -456,7 +474,7 @@ OLD: dict[str, Any] = {
     "description": "Bench",
     "terminal": {"cols": 100, "rows": 30, "scrollback": 10, "encoding": "latin-1", "font": "Consolas"},
     "commands": [
-        {"command": "motor start", "alias": "start", "category": "Motor", "shortcut": "F9"},
+        {"command": "motor start", "alias": "start", "category": "Motor"},
         {"command": "version"},
         {"command": "motor halt", "alias": "stop"},
     ],
@@ -593,7 +611,7 @@ def test_invalid_identifiers(tx_id: int, extended: bool) -> None:
 
 def test_commands_can_be_exported_and_imported(tmp_path: Path) -> None:
     path = tmp_path / "c.json"
-    catalog = Catalog([Command("motor start", "start", "Ä", "Motor", "Ctrl+1", {"x": 1}), Command("version")])
+    catalog = Catalog([Command("motor start", "start", {"Ä": 1}, False), Command("version")])
     project_module.export_commands(catalog, path)
     commands, problems = project_module.import_commands(path)
     assert (commands, problems) == (list(catalog), [])

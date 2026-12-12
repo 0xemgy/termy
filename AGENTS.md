@@ -33,7 +33,8 @@ Windows first. It belongs to the **toolsy** suite (plotty, dashy, ...), so follo
 - `uv run termy`: start the application. The code for PCAN nets is private and stays outside: no details of
   it in this repository, the dependencies or the Windows program (ADR-026).
 - `uv run python tools/demo_device.py`: a device to connect to, on 127.0.0.1:2323.
-- `uv run --group exe pyinstaller --noconfirm tools/termy.spec`: Windows program in `dist/termy`, about 2 min.
+- `uv run --group exe pyinstaller --noconfirm tools/termy.spec`: Windows program in `dist/termy`, about 2 min. Then
+  `ISCC.exe tools/termy.iss` (Inno Setup 7): the installer.
 - `uv run pytest`: all tests. Those marked `hardware` run if two PCAN adapters on one terminated bus are free, else they
   are skipped.
 - `uv run pytest -m "not hardware"`: without adapters, about 2 min. Test windows open on the leftmost screen
@@ -56,3 +57,15 @@ Windows first. It belongs to the **toolsy** suite (plotty, dashy, ...), so follo
 - Driving an adapter into bus-off can leave it stuck until it is re-plugged (`docs/pcan.md`). The hardware test
   `test_hw_bus_off_and_user_reset` does that. It runs only if `TERMY_TEST_BUS_OFF` is set; ask the user first.
 - The hardware tests send frames. Run them only on a bus with nothing else on it.
+- `uv sync` and `uv run` fail while the user has termy open from `.venv` (`termy.exe` is locked). Never end it; work with
+  `UV_PROJECT_ENVIRONMENT` set to another folder, and run no hardware tests meanwhile.
+- After a change of the window, look at a screenshot with many, long and no entries (`widget.grab()`). The tests did not notice a
+  window that grew to twice its height because of Qt's height-for-width, nor columns that could not be resized
+  (`ResizeMode.Stretch`).
+- termy connects by itself at the start. Before hardware tests, check that no termy runs (`tasklist`), also one of the user.
+- If hardware tests fail, send one frame from adapter to adapter with python-can alone first. Without termy involved, it tells a
+  fault of the bus from one of the code.
+- At the start, no text may need a substitute font: a font with several families or a style hint, or a symbol that Segoe UI or
+  Cascadia Mono lacks, costs 0.3 to 0.7 s (`docs/performance.md`). Measure the start only while the PC is idle.
+- Nothing that appears for a moment may change the size of the window or move other parts (ADR-031, ADR-032).
+- A widget in the viewport margins of a scroll area has to pass wheel and context menu events on itself.

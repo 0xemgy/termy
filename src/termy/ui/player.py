@@ -13,6 +13,7 @@ from termy.core.recording import Recording
 from termy.term.replay import Replayer
 from termy.term.screen import Screen
 from termy.term.snapshot import load_snapshot, snapshot_text
+from termy.ui.fonts import with_symbols
 
 TICK_MS = 16
 BUDGET = 0.01  # s of work per tick, so that the window stays responsive
@@ -257,6 +258,7 @@ class PlaybackBar(QToolBar):
 
     def _button(self, text: str, tip: str, slot: Any) -> QToolButton:
         button = QToolButton()
+        button.setFont(with_symbols(button.font()))
         button.setText(text)
         button.setToolTip(tip)
         button.clicked.connect(lambda: slot())

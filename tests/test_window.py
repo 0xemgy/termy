@@ -43,7 +43,6 @@ class Window:
         self.window.project.tcp = TcpConfig("127.0.0.1", port)
         self.window.show()
         self.input = self.window.command_panel.input
-        self.feedback = self.window.command_panel.feedback
 
     @property
     def text(self) -> str:
@@ -78,8 +77,7 @@ def test_command_and_reply(window: Window) -> None:
 def test_unsent_command_is_kept_and_explained(window: Window) -> None:
     window.command("motor start")
     assert window.input.text() == "motor start"
-    assert window.feedback.isVisible()
-    assert "Nothing was sent" in window.feedback.text()
+    assert "Nothing was sent" in window.window.command_panel.strip.notes[-1]
 
 
 def test_fields_update_while_the_frame_stays(window: Window) -> None:
@@ -168,9 +166,9 @@ def test_quick_add_history_and_connection_survive_a_restart(
     first.command("digital_in set enable 7")
     qtbot.waitUntil(lambda: "ok enable = 7" in first.text)
     qtbot.keyClick(first.input, Qt.Key.Key_D, Qt.KeyboardModifier.ControlModifier)
-    assert "Added to the catalog" in first.feedback.text()
+    assert "Added to the catalog" in first.window.statusBar().currentMessage()
     qtbot.keyClick(first.input, Qt.Key.Key_D, Qt.KeyboardModifier.ControlModifier)
-    assert "already in the catalog" in first.feedback.text()
+    assert "already in the catalog" in first.window.command_panel.strip.notes[-1]
     first.window.close()
 
     assert (termy_home / "default.termy").exists()
@@ -207,9 +205,9 @@ def test_bad_project_is_explained_and_not_connected(
     path.write_text(content)
     window = MainWindow(project_path=path)
     qtbot.addWidget(window)
-    assert "bad.termy" in window.command_panel.feedback.text()
+    assert "bad.termy" in "\n".join(window.command_panel.strip.notes)
     window.connect_action.trigger()
-    assert "Correct the project file" in window.command_panel.feedback.text()
+    assert "Correct the project file" in "\n".join(window.command_panel.strip.notes)
     assert window.controller.state is State.DISCONNECTED
     assert path.read_text() == content
     window.close()

@@ -5,12 +5,11 @@ F1 to F12 belong to the commands; termy only uses Ctrl+F3 and Ctrl+F4 (ADR-024, 
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from html import escape
 
 from PySide6.QtWidgets import QMessageBox, QWidget
 
-from termy.core.commands import Command
+from termy.core.commands import Catalog
 
 INPUT = [
     ("Enter", "Send; an alias is replaced by its command. With suggestions open: take the selected one"),
@@ -35,10 +34,10 @@ TERMINAL = [
 COMMANDS = [
     ("Left click", "Send the command (buttons and history)"),
     ("Right click", "Put the command into the input"),
+    ("F1 to F12", "Send one of the first twelve commands, or put it into the input, as set for the command"),
 ]
 WINDOW = [
     ("Ctrl+F3, Ctrl+F4", "Connect, disconnect"),
-    ("Ctrl+B", "Show or hide the snapshot sidebar"),
     ("Pause", "Pause or resume the display"),
     ("Ctrl+N, Ctrl+O, Ctrl+S", "New project, open project, save project"),
 ]
@@ -47,8 +46,8 @@ INPUT_HINT = "Tab complete · ↑↓ history · Ctrl+R search · Ctrl+D add to c
 TERMINAL_HINT = "Ctrl+C copy · Ctrl+A select screen · Esc go to input"
 
 
-def overview_html(commands: Iterable[Command] = ()) -> str:
-    own = [(c.shortcut, c.name) for c in commands if c.shortcut and c.enabled]
+def overview_html(commands: Catalog | None = None) -> str:
+    own = [(key, c.name) for key, c in commands.keys] if commands else []
     parts = []
     for title, rows in (
         ("Input line", INPUT),
@@ -66,7 +65,7 @@ def overview_html(commands: Iterable[Command] = ()) -> str:
     return "".join(parts)
 
 
-def show_overview(parent: QWidget, commands: Iterable[Command] = ()) -> None:
+def show_overview(parent: QWidget, commands: Catalog | None = None) -> None:
     box = QMessageBox(parent)
     box.setWindowTitle("Keyboard shortcuts")
     box.setText(overview_html(commands))

@@ -20,7 +20,6 @@ LIMIT = 20
 class Suggestion(NamedTuple):
     text: str  # the whole line after taking it: always the actual command
     name: str  # what is shown first: the alias, if there is one, or the word
-    description: str = ""
     cursor: int = -1  # where the cursor goes; -1: the end
     word: bool = False  # only a word of the line is completed
 
@@ -53,10 +52,10 @@ def _lines(typed: str, catalog: Catalog, history: list[str]) -> list[Suggestion]
     if not query:
         return []
     ranked = []
-    for command in catalog.enabled:
+    for command in catalog:
         ranks = [r for r in (_rank(query, command.alias), _rank(query, command.command)) if r is not None]
         if ranks:
-            ranked.append((min(ranks), Suggestion(command.command, command.name, command.description)))
+            ranked.append((min(ranks), Suggestion(command.command, command.name)))
     ranked.sort(key=lambda r: r[0])  # stable: the catalog's order within a rank
     result = [suggestion for _, suggestion in ranked]
     known = {s.text for s in result}
@@ -83,7 +82,7 @@ def _known(catalog: Catalog, history: list[str]) -> Iterator[list[str]]:
     """The words of every known command: the history newest first, then the catalog."""
     for line in history:
         yield line.split()
-    for command in catalog.enabled:
+    for command in catalog:
         yield command.command.split()
 
 

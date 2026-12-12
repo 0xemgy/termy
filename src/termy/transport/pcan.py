@@ -1,6 +1,8 @@
 """PCAN channels: enumeration, reading, bus status and bus-off reset.
 
 The behaviour of PCAN-Basic and python-can that this module relies on was measured; see docs/pcan.md.
+
+python-can is imported where it is needed, because it takes a large part of the start (docs/performance.md).
 """
 
 from __future__ import annotations
@@ -11,21 +13,19 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
-import can
-from can.interfaces.pcan import basic
-from can.interfaces.pcan.basic import PCAN_BITRATES
-from can.interfaces.pcan.pcan import PcanBus
 from PySide6.QtCore import QObject, Signal
 
 from termy.can.bus_load import BusLoad
 from termy.transport.nets import open_net as open_registered_net
 
+if TYPE_CHECKING:
+    import can
+
 log = logging.getLogger(__name__)
 
 TICK = 0.25  # s between two status updates
-BITRATES = tuple(sorted(PCAN_BITRATES, reverse=True))
 
 _OVERRUN = 0x02 | 0x40  # controller or queue was read too late
 _BUS_LIGHT, _BUS_HEAVY, _BUS_OFF, _BUS_PASSIVE = 0x04, 0x08, 0x10, 0x40000
@@ -45,8 +45,27 @@ class ChannelInfo:
     available: bool  # False: another PCAN-Basic program uses it
 
 
+def preload() -> None:
+    """Import python-can in the background, so that the first connection or its dialog needn't wait for it."""
+
+    def load() -> None:
+        import can.interfaces.pcan.pcan  # noqa: F401
+
+    threading.Thread(target=load, name="preload python-can", daemon=True).start()
+
+
+def bitrates() -> tuple[int, ...]:
+    """What PCAN supports, highest first."""
+    from can.interfaces.pcan.basic import PCAN_BITRATES
+
+    return tuple(sorted(PCAN_BITRATES, reverse=True))
+
+
 def list_channels() -> list[ChannelInfo]:
     """The connected PCAN channels; empty without adapter or driver."""
+    import can
+    from can.interfaces.pcan import basic
+
     try:
         found: Any = can.detect_available_configs("pcan")
     except Exception:  # python-can raises various types, e.g. for channel types it doesn't know
@@ -61,6 +80,8 @@ def list_channels() -> list[ChannelInfo]:
 
 def device_id_of(channel: str) -> int | None:
     """The device ID behind a channel name right now. The channel is not opened for that."""
+    from can.interfaces.pcan import basic
+
     try:
         result, value = basic.PCANBasic().GetValue(
             basic.PCAN_CHANNEL_NAMES[channel], basic.PCAN_DEVICE_NUMBER
@@ -119,12 +140,15 @@ class PcanDevice:
 
     def __init__(self, channel: str, bitrate: int, device_id: int | None = None) -> None:
         """With a device ID, the channel has to belong to that adapter. Nothing is opened otherwise."""
+        from can.interfaces.pcan import basic
+        from can.interfaces.pcan.pcan import PcanBus
+
         if device_id is not None and (found := device_id_of(channel)) != device_id:
             actual = "no adapter" if found is None else f"the adapter with ID {found}"
             raise ValueError(
                 f"{channel} is now {actual} instead of ID {device_id}. Select the adapter again."
             )
-        if bitrate not in PCAN_BITRATES:  # python-can would silently use 500 kbit/s
+        if bitrate not in basic.PCAN_BITRATES:  # python-can would silently use 500 kbit/s
             raise ValueError(f"{bitrate} bit/s is not supported by PCAN")
         self.bitrate = bitrate
         self._bus = PcanBus(channel=channel, bitrate=bitrate)
@@ -132,6 +156,8 @@ class PcanDevice:
         self._set(basic.PCAN_ALLOW_STATUS_FRAMES, False)
 
     def _set(self, parameter: object, on: bool) -> None:
+        from can.interfaces.pcan import basic
+
         value = basic.PCAN_PARAMETER_ON if on else basic.PCAN_PARAMETER_OFF
         self._bus.m_objPCANBasic.SetValue(self._bus.m_PcanHandle, parameter, value)
 
@@ -146,6 +172,8 @@ class PcanDevice:
         return int(getattr(code, "value", code))
 
     def set_error_frames(self, on: bool) -> None:
+        from can.interfaces.pcan import basic
+
         self._set(basic.PCAN_ALLOW_ERROR_FRAMES, on)
 
     def close(self) -> None:
@@ -236,6 +264,8 @@ class PcanChannel(QObject):
 
     def send(self, msg: can.Message) -> str:
         """Queue a frame. Returns an error text, or "" if it was queued (not: received by anyone)."""
+        import can
+
         with self._lock:
             if self._device is None:
                 return (
@@ -254,6 +284,8 @@ class PcanChannel(QObject):
     # ------------------------------------------------------------------ reader thread
 
     def _run(self, channel: str, bitrate: int, device_id: int | None, net: str) -> None:
+        import can
+
         self._address = channel, bitrate, device_id
         self._net = net
         reason = ""
@@ -306,6 +338,8 @@ class PcanChannel(QObject):
             device.close()
 
     def _read(self) -> None:
+        import can
+
         device = self._device
         assert device is not None
         frames: list[can.Message] = []

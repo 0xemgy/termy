@@ -1,4 +1,4 @@
-"""Display pause, snapshots without a recording, the snapshot sidebar and its store."""
+"""Display pause, snapshots without a recording, the snapshots menu and its store."""
 
 from __future__ import annotations
 
@@ -7,22 +7,22 @@ from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 from PySide6.QtCore import QMimeData, Qt
+from PySide6.QtWidgets import QMenu
 from pytestqt.qtbot import QtBot
 
 from termy.core.files import home
-from termy.core.project import Project, ProjectFile, SnapshotConfig, load
+from termy.core.project import Project, ProjectFile
 from termy.core.snapshots import Snapshot, SnapshotStore, file_name
 from termy.term.parser import Parser
 from termy.term.screen import Screen
 from termy.term.snapshot import dump_snapshot
 from termy.transport.base import RxChunk, State, Transport
-from termy.ui import controller, snapshot_panel
+from termy.ui import controller, snapshot_menu
 from termy.ui.main_window import LIVE, PAUSED, SNAPSHOT, MainWindow
-from termy.ui.snapshot_panel import SnapshotPanel, as_text
+from termy.ui.snapshot_menu import NEWEST, SnapshotMenu, as_text
 
 T0 = datetime(2026, 12, 3, 14, 3, 11, 123456).astimezone()
 
@@ -86,7 +86,7 @@ def test_names_put_the_project_first() -> None:
     assert file_name("", T0, ".html") == "snapshot_20261203-140311.html"
 
 
-# ---------------------------------------------------------------------- panel
+# ---------------------------------------------------------------------- menu
 
 
 class Clipboard:
@@ -100,67 +100,81 @@ class Clipboard:
 @pytest.fixture
 def clipboard(monkeypatch: pytest.MonkeyPatch) -> Clipboard:
     board = Clipboard()
-    monkeypatch.setattr(snapshot_panel, "QGuiApplication", SimpleNamespace(clipboard=lambda: board))
+    monkeypatch.setattr(snapshot_menu, "QGuiApplication", SimpleNamespace(clipboard=lambda: board))
     return board
 
 
 @pytest.fixture
-def panel(qtbot: QtBot, tmp_path: Path) -> SnapshotPanel:
-    panel = SnapshotPanel(lambda data: f"<pre>{data['cols']}</pre>")
-    qtbot.addWidget(panel)
-    panel.set_store(SnapshotStore(tmp_path / "store"), "Motor", automatic=True)
-    panel.add(snapshot(b"manual one"))
-    panel.add(snapshot(b"idle one", "idle", T0 + timedelta(seconds=1)), select=False)
-    return panel
+def menu(qtbot: QtBot, tmp_path: Path) -> SnapshotMenu:
+    menu = SnapshotMenu(lambda data: f"<pre>{data['cols']}</pre>")
+    qtbot.addWidget(menu)
+    menu.set_store(SnapshotStore(tmp_path / "store"), "Motor")
+    return menu
 
 
-def reasons(panel: SnapshotPanel) -> list[str]:
-    return [s.reason for s in panel.shown]
+def texts(menu: QMenu) -> list[str]:
+    return [a.text() for a in menu.actions() if a.text()]
 
 
-def test_the_list_filters_automatic_ones_and_searches(panel: SnapshotPanel) -> None:
-    assert reasons(panel) == ["idle", "manual"]
-    assert [s.reason for s in panel.selected] == ["manual"], "an automatic one keeps the selection"
-    panel.automatic.setChecked(False)
-    assert reasons(panel) == ["manual"]
-    panel.automatic.setChecked(True)
-    panel.search.setText("IDLE ONE")
-    assert reasons(panel) == ["idle"]
+def test_the_menu_lists_the_snapshots(menu: SnapshotMenu) -> None:
+    menu.refresh()
+    assert texts(menu)[-1] == "No snapshots" and not menu.delete_all_action.isEnabled()
+    for i in range(NEWEST + 2):
+        menu.store.add(snapshot(f"m{i} & more".encode(), taken=T0 + timedelta(seconds=i)))
+    menu.store.add(snapshot(b"by itself", "idle"))
+    for _ in range(2):
+        menu.refresh()
+    own = [a.text() for a in menu.listed]
+    assert len(own) == NEWEST + 2 and f"m{NEWEST + 1} && more" in own[0], "newest first"
+    assert own[-2:] == ["&Older", "From &Recordings"]
+    assert len(texts(menu.older)) == 2 and "m0" in texts(menu.older)[-1]
+    assert ["idle" in t and "by itself" in t for t in texts(menu.recorded)] == [True]
+    assert texts(menu)[-len(own) :] == own, "nothing is left of the first time"
 
 
-def test_a_project_can_keep_automatic_ones_out(panel: SnapshotPanel) -> None:
-    panel.set_store(panel.store, "Motor", automatic=False)
-    assert reasons(panel) == ["manual"] and panel.automatic.isHidden()
+def test_a_click_shows_a_snapshot_and_marks_it(menu: SnapshotMenu) -> None:
+    stored = menu.store.add(snapshot(b"one"))
+    shown: list[Snapshot] = []
+    menu.view_requested.connect(shown.append)
+    menu.refresh()
+    menu.listed[0].trigger()
+    assert shown == [stored]
+    menu.show_current(stored)
+    menu.refresh()
+    assert menu.listed[0].isChecked()
 
 
-def test_copy_as_text_and_as_html(panel: SnapshotPanel, clipboard: Clipboard) -> None:
-    panel.list.selectAll()
-    panel.copy_text()
+def test_copy_has_text_and_colours(menu: SnapshotMenu, clipboard: Clipboard) -> None:
+    menu.copy_action.trigger()
+    assert clipboard.text == "" and not menu.copy_action.isEnabled(), "only what is shown"
+    menu.show_current(snapshot(b"manual one"))
+    menu.copy_action.trigger()
     assert clipboard.text.splitlines()[0].startswith("--- Motor, 2026-12-03 14:03:11, manual, 20")
-    assert "manual one" in clipboard.text and clipboard.text.index("manual one") < clipboard.text.index(
-        "idle"
-    )
-    assert clipboard.html == ""
-    panel.copy_html()
-    assert "<pre>20</pre>" in clipboard.html and "manual one" in clipboard.text
+    assert "manual one" in clipboard.text and "<pre>20</pre>" in clipboard.html
 
 
-def test_saving_as_text_or_html(panel: SnapshotPanel, tmp_path: Path) -> None:
-    chosen = panel.selected
-    panel.save_to(tmp_path / "a.txt", chosen)
+def test_saving_as_text_or_html(menu: SnapshotMenu, tmp_path: Path) -> None:
+    chosen = snapshot(b"one")
+    menu.save_to(tmp_path / "a.txt", chosen)
     assert (tmp_path / "a.txt").read_text(encoding="utf-8") == as_text("Motor", chosen)
-    panel.save_to(tmp_path / "a.html", chosen)
+    menu.save_to(tmp_path / "a.html", chosen)
     assert "<pre>20</pre>" in (tmp_path / "a.html").read_text(encoding="utf-8")
 
 
-def test_deleting_asks_first(panel: SnapshotPanel) -> None:
+def test_deleting_asks_first(menu: SnapshotMenu) -> None:
+    for text in (b"a", b"b", b"c"):
+        menu.store.add(snapshot(text))
+    menu.show_current(menu.store.snapshots[0])
     questions: list[str] = []
-    panel.ask = lambda text: questions.append(text) or False
-    panel.delete_selected()
-    assert len(panel.shown) == 2 and "Delete 1 snapshot" in questions[0]
-    panel.ask = lambda _: True
-    panel.delete_selected()
-    assert reasons(panel) == ["idle"]
+    menu.ask = lambda text: questions.append(text) or False
+    menu.delete_shown()
+    menu.delete_all()
+    assert len(menu.store.snapshots) == 3 and "all 3" in questions[1]
+    menu.ask = lambda _: True
+    menu.delete_shown()
+    assert len(menu.store.snapshots) == 2
+    menu.delete_all()
+    assert menu.store.snapshots == []
 
 
 # ---------------------------------------------------------------------- window
@@ -235,7 +249,7 @@ def test_a_snapshot_is_taken_without_a_recording(rig: Rig, clipboard: Clipboard)
     assert not taken.recorded and taken.path is not None
     assert taken.path.parent == home() / "snapshots" / window.project.id
     assert "before" in clipboard.text and "<html>" in clipboard.html
-    assert "copied to the clipboard" in window.command_panel.feedback.text()
+    assert "copied to the clipboard" in window.statusBar().currentMessage()
 
 
 def test_a_snapshot_while_paused_is_what_is_shown(rig: Rig) -> None:
@@ -258,17 +272,22 @@ def test_a_snapshot_is_viewed_full_size_and_esc_goes_back(rig: Rig, qtbot: QtBot
     rig.device.says(b"\x1b[Hnewer ")
     window.show_snapshot(window.snapshots.store.snapshots[0])
     assert window.view == SNAPSHOT and rig.shown == "before" and "Snapshot" in window._banner_text.text()
-    assert not window._snapshot_action.isEnabled()
+    assert not window.snapshots.take_action.isEnabled()
     qtbot.keyClick(window.terminal, Qt.Key.Key_Escape)
     assert window.view == LIVE and rig.shown == "newer"
 
 
-def test_clicking_a_snapshot_in_the_list_shows_it(rig: Rig, qtbot: QtBot) -> None:
+def test_the_shown_snapshot_can_be_deleted(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     window = rig.window
+    monkeypatch.setattr(window, "ask", lambda text: True)
     window.take_snapshot()
-    item = window.snapshots.list.item(0)
-    window.snapshots.list.itemClicked.emit(item)
+    window.snapshots.refresh()
+    assert not window.snapshots.delete_action.isEnabled()
+    window.snapshots.listed[0].trigger()
     assert window.view == SNAPSHOT
+    window.snapshots.delete_action.trigger()
+    assert window.view == LIVE and window.snapshots.store.snapshots == []
+    assert not window.snapshots.delete_action.isEnabled()
 
 
 def automatic(window: MainWindow) -> list[Snapshot]:
@@ -281,26 +300,6 @@ def test_automatic_snapshots_of_a_recording_are_listed(rig: Rig) -> None:
     rig.device.says(b"\x1b[2J\x1b[Hnext")
     window.stop_recording()
     assert [s.why for s in automatic(window)] == ["clear"] and automatic(window)[0].recorded
-
-
-def test_a_project_can_keep_automatic_snapshots_out_of_the_sidebar(rig: Rig) -> None:
-    window = rig.window
-    window.project.snapshots = SnapshotConfig(in_sidebar=False)
-    window.start_recording()
-    rig.device.says(b"\x1b[2J\x1b[Hnext")
-    window.stop_recording()
-    assert automatic(window) == []
-
-
-def test_in_sidebar_is_written_only_when_it_is_off(tmp_path: Path) -> None:
-    file = ProjectFile(tmp_path / "a.termy", Project("A"))
-    file.save()
-    assert "in_sidebar" not in file.path.read_text(encoding="utf-8")
-    file.project.snapshots = SnapshotConfig(in_sidebar=False)
-    file.save()
-    data: dict[str, Any] = json.loads(file.path.read_text(encoding="utf-8"))
-    assert data["snapshots"]["in_sidebar"] is False
-    assert load(file.path).project.snapshots.in_sidebar is False
 
 
 def test_the_status_bar_shows_the_selection_and_the_size(rig: Rig) -> None:

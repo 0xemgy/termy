@@ -9,8 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QFont, QKeySequence, QShortcut
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QCloseEvent, QFont, QKeySequence, QMouseEvent, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSizePolicy,
+    QStyle,
     QVBoxLayout,
     QWidget,
 )
@@ -42,7 +43,7 @@ from termy.transport.pcan import PcanChannel
 from termy.transport.tcp import TcpTransport
 from termy.ui.can_status import CanStatus
 from termy.ui.command_buttons import CommandButtons
-from termy.ui.command_manager import CommandManager, shortcut_problem
+from termy.ui.command_manager import CommandManager
 from termy.ui.command_panel import CommandPanel
 from termy.ui.connection_dialog import (
     CAN,
@@ -54,23 +55,39 @@ from termy.ui.connection_dialog import (
     target_of,
 )
 from termy.ui.controller import Controller
-from termy.ui.dialogs import ProjectDialog, SettingsDialog, TextDialog
+from termy.ui.dialogs import ProjectDialog, SettingsDialog, SizeDialog, TextDialog
 from termy.ui.fonts import monospaced
 from termy.ui.player import PlaybackBar, Player, format_time
 from termy.ui.script_manager import ScriptManager
 from termy.ui.script_runner import ScriptRunner
 from termy.ui.settings import Appearance, Settings
 from termy.ui.shortcuts import INPUT_HINT, TERMINAL_HINT, show_overview
-from termy.ui.sidebar import Sidebar
-from termy.ui.snapshot_panel import SnapshotPanel, when
+from termy.ui.snapshot_menu import SnapshotMenu, when
 from termy.ui.terminal_widget import TerminalWidget
 
 _FILTER = "termy projects (*.termy)"
 _RECORDING_FILTER = "termy recordings (*.termyrec)"
 LIVE, PAUSED, SNAPSHOT = "live", "paused", "snapshot"  # what the terminal shows
+_INFO_MS = 4000
+_MAX = 16_777_215  # QWIDGETSIZE_MAX
+_NARROWEST = 640  # pixels for the menus and the status bar above and below a narrow terminal
 _PAUSED_COLOR = "#b06d00"
 _WINDOW_STATE = 1  # raised when docks or tool bars are no longer the same; older states are then ignored
 _SNAPSHOT_COLOR = "#1f5fa8"
+
+
+class _Link(QLabel):
+    """A field of the status bar that can be clicked."""
+
+    clicked = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() is Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
 
 
 class MainWindow(QMainWindow):
@@ -82,33 +99,19 @@ class MainWindow(QMainWindow):
         self.file, problem = _open_project(path)
         self._screen = Screen()
         self.controller = Controller(self._screen, parent=self)
-        self.runner = ScriptRunner(lambda line: self._send_line(line), self)
+        self.runner = ScriptRunner(self._send_script_line, self)
         self.terminal = TerminalWidget(self._screen)
         self.command_panel = CommandPanel()
         self.command_buttons = CommandButtons()
-        self.snapshots = SnapshotPanel(self._snapshot_html)
+        self.snapshots = SnapshotMenu(self._snapshot_html, self)
         self._shortcuts: list[QShortcut] = []
         self.view = LIVE  # what the terminal shows: the live screen, a frozen copy of it, or a snapshot
         self._shown_snapshot: Snapshot | None = None
-
-        self.banner = QFrame()
-        self.banner.setObjectName("banner")
-        self._banner_text = QLabel()
-        self._banner_text.setWordWrap(True)
-        self.banner_button = QPushButton()
-        self.banner_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.banner_button.clicked.connect(self.go_live)
-        banner = QHBoxLayout(self.banner)
-        banner.setContentsMargins(8, 3, 4, 3)
-        banner.addWidget(self._banner_text, 1)
-        banner.addWidget(self.banner_button)
-        self.banner.hide()
 
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(self.banner)
         layout.addWidget(self.terminal, 1)  # takes all the room; the command line is as high as it has to be
         layout.addWidget(self.command_panel)
         layout.addWidget(self.command_buttons)
@@ -121,12 +124,9 @@ class MainWindow(QMainWindow):
         self.player: Player | None = None
         self.last_recording: Path | None = None
         self._build_status_bar()
-        self.snapshot_sidebar = Sidebar("Snapshots", "snapshots", self.snapshots)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.snapshot_sidebar)
-        self.snapshot_sidebar.hide()  # until the user wants it
         self._build_menus()
 
-        self._hovered = self._last_hovered = (0, 0)
+        self._show_position()
         self._appearance = self.settings.appearance
         self.terminal.hovered.connect(self._on_hovered)
         self.terminal.selection_changed.connect(self._show_selection)
@@ -134,7 +134,7 @@ class MainWindow(QMainWindow):
         self.controller.state_changed.connect(self._on_state)
         self.controller.error.connect(self._on_error)
         self.runner.changed.connect(self._show_script)
-        self.runner.finished.connect(lambda name: self.command_panel.show_info(f"Script {name} has finished"))
+        self.runner.finished.connect(lambda name: self.show_info(f"Script {name} has finished"))
         self.controller.recording_changed.connect(self._show_recording)
         self.controller.snapshot_recorded.connect(self._on_recorded_snapshot)
         # First: clearing and resizing are meant for the live screen, also while the display is paused.
@@ -146,14 +146,16 @@ class MainWindow(QMainWindow):
         self.command_panel.input.clear_terminal.connect(self.terminal.clear_terminal)
         self.command_panel.add_requested.connect(self._add_to_catalog)
         self.command_panel.send_requested.connect(self._send_at_once)
+        self.command_panel.strip.clear_requested.connect(self.clear_history)
         self.terminal.focus_input.connect(self._on_terminal_escape)
         # Buttons and history: one way to send and one way to put into the input (ADR-021).
         self.command_buttons.loaded.connect(self.command_panel.load)
         self.command_buttons.send_requested.connect(self._send_at_once)
         self.snapshots.view_requested.connect(self.show_snapshot)
         self.snapshots.take_requested.connect(self.take_snapshot)
-        self.snapshots.info.connect(self.command_panel.show_info)
+        self.snapshots.info.connect(self.show_info)
         self.snapshots.error.connect(self.command_panel.show_error)
+        self.snapshots.deleted.connect(self.go_live)
         self.snapshots.ask = lambda text: self.ask(text)
         QApplication.instance().focusChanged.connect(self._update_hint)  # type: ignore[union-attr]
         self._apply_appearance(self.settings.appearance)
@@ -165,15 +167,52 @@ class MainWindow(QMainWindow):
         self._show_selection()
         if problem:
             self.command_panel.show_error(problem)
-        self.resize(1150, 620)
         geometry, state = self.settings.window()
-        self.restoreGeometry(geometry)
+        self.restoreGeometry(geometry)  # only the position counts
+        self.setWindowState(
+            self.windowState() & ~(Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen)
+        )
         self.restoreState(state, _WINDOW_STATE)
-        sidebar = self.snapshot_sidebar
-        minimized, sidebar.width_before = self.settings.sidebar(sidebar.objectName())
-        sidebar.set_minimized(minimized)
         self._set_live(True)  # no playback bar, whatever was saved
         self.command_panel.input.setFocus()
+        self._fit_timer = QTimer(self, singleShot=True, interval=0)  # several changes at once count as one
+        self._fit_timer.timeout.connect(self.fit)
+        self.terminal.fitted.connect(self._fit_timer.start)
+        self.command_panel.strip.height_changed.connect(self._fit_timer.start)
+        self.command_buttons.changed.connect(self._fit_timer.start)
+        self.playback_bar.visibilityChanged.connect(lambda _: self._fit_timer.start())
+        self.playback_bar.topLevelChanged.connect(lambda _: self._fit_timer.start())
+        self.fit()
+
+    def fit(self) -> None:
+        """The window is exactly as large as its content: the grid, the rows of the history, the buttons and
+        the bars that are shown (ADR-032). If that is too large for the screen of the PC, the user sizes it.
+        """
+        width = max(self.terminal.minimumWidth(), _NARROWEST)
+        self.command_buttons.fit(width)
+        for part in (self.centralWidget(), self):
+            if part and (layout := part.layout()):
+                layout.activate()
+        size = QSize(width, self.minimumSizeHint().height())
+        available = self.screen().availableGeometry()
+        frame = self.frameGeometry().size() - self.size()
+        room = available.size() - frame.expandedTo(
+            QSize(0, self.style().pixelMetric(QStyle.PixelMetric.PM_TitleBarHeight))
+        )
+        if self.terminal.complete and size.width() <= room.width() and size.height() <= room.height():
+            self.setFixedSize(size)
+            self.statusBar().setSizeGripEnabled(False)
+        else:
+            self.statusBar().setSizeGripEnabled(True)
+            self.setMinimumSize(0, 0)
+            self.setMaximumSize(_MAX, _MAX)
+            self.resize(size.boundedTo(room))
+        # What was added must not be beyond the edge of the screen.
+        frame_now = self.frameGeometry()
+        x = max(available.left(), min(frame_now.left(), available.right() + 1 - frame_now.width()))
+        y = max(available.top(), min(frame_now.top(), available.bottom() + 1 - frame_now.height()))
+        if (x, y) != (frame_now.left(), frame_now.top()):
+            self.move(x, y)
 
     # ------------------------------------------------------------------ building
 
@@ -187,6 +226,20 @@ class MainWindow(QMainWindow):
         self._hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)  # gives way first
         self._hint.setEnabled(False)
         self.statusBar().addWidget(self._hint, 1)
+        # Instead of the hint: a paused display or a snapshot. Not above the terminal, which would make the
+        # window higher (user, 2026-12-12).
+        self.banner = QFrame()
+        self.banner.setObjectName("banner")
+        self._banner_text = QLabel()
+        self.banner_button = QPushButton()
+        self.banner_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.banner_button.clicked.connect(self.go_live)
+        banner = QHBoxLayout(self.banner)
+        banner.setContentsMargins(6, 0, 0, 0)
+        banner.addWidget(self._banner_text)
+        banner.addWidget(self.banner_button)
+        self.banner.hide()
+        self.statusBar().addPermanentWidget(self.banner)
         self._script_label = QLabel()
         self.statusBar().addPermanentWidget(self._script_label)
         self.stop_script_button = QPushButton("Stop Script")
@@ -195,12 +248,14 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.stop_script_button)
         self._recording_label = QLabel()
         self.statusBar().addPermanentWidget(self._recording_label)
-        self._position_label = QLabel()
-        self.statusBar().addPermanentWidget(self._position_label)
         self._selection_label = QLabel()
         self.statusBar().addPermanentWidget(self._selection_label)
-        self._size_label = QLabel()
-        self._size_label.setToolTip("Columns and rows of the terminal")
+        # Right of everything that comes and goes, and with a fixed width: they never move (user, 2026-12-12).
+        self._position_label = QLabel()
+        self.statusBar().addPermanentWidget(self._position_label)
+        self._size_label = _Link()
+        self._size_label.setToolTip("Columns and rows of the terminal. Click to change them.")
+        self._size_label.clicked.connect(self._edit_size)
         self.statusBar().addPermanentWidget(self._size_label)
         for widget in (
             self._connection_summary,
@@ -247,17 +302,6 @@ class MainWindow(QMainWindow):
         self.connection_settings_action = self._action(connection, "&Settings…", self.edit_connection)
 
         view = bar.addMenu("&View")
-        sidebar = self.snapshot_sidebar.toggleViewAction()
-        sidebar.setText("S&napshot Sidebar")
-        sidebar.setShortcut(QKeySequence("Ctrl+B"))
-        view.addAction(sidebar)
-        self._minimize_action = self._action(
-            view,
-            "&Minimize Sidebar",
-            lambda: self.snapshot_sidebar.set_minimized(self._minimize_action.isChecked()),
-        )
-        self._minimize_action.setCheckable(True)
-        self.snapshot_sidebar.minimized_changed.connect(self._minimize_action.setChecked)
         self._action(view, "Go to &Input", self.command_panel.input.setFocus)
         view.addSeparator()
         self._pause_display_action = self._action(
@@ -267,8 +311,6 @@ class MainWindow(QMainWindow):
         view.addSeparator()
         self._cursor_action = self._action(view, "Show C&ursor", self._toggle_cursor)
         self._cursor_action.setCheckable(True)
-        self._position_actions = self._shown_menu(view.addMenu("&Row and Column"), "position")
-        self._time_actions = self._shown_menu(view.addMenu("Command &Times"), "times")
         view.addSeparator()
         self._action(view, "Se&ttings…", self._edit_settings)
 
@@ -276,6 +318,8 @@ class MainWindow(QMainWindow):
         self._stop_script_action = self._action(self._script_menu, "S&top Script", self.stop_script)
         self._script_separator = self._script_menu.insertSeparator(self._stop_script_action)
         self.script_actions: list[QAction] = []
+
+        bar.addMenu(self.snapshots)
 
         configuration = bar.addMenu("C&onfiguration")
         self._action(configuration, "&Commands…", self._manage_commands)
@@ -287,8 +331,6 @@ class MainWindow(QMainWindow):
         self._stop_action = self._action(tools, "S&top Recording", self.stop_recording)
         self._save_recording_action = self._action(tools, "Save Recording &As…", self._save_recording)
         self._action(tools, "&Open Recording…", self._open_recording)
-        tools.addSeparator()
-        self._snapshot_action = self._action(tools, "Take S&napshot", self.take_snapshot)
         tools.addSeparator()
         self._action(tools, "&Unsupported Sequences…", self._show_unsupported)
 
@@ -326,13 +368,12 @@ class MainWindow(QMainWindow):
         if (config.cols, config.rows) != (self._screen.cols, self._screen.rows):
             self.terminal.resize_screen(config.cols, config.rows)
         self.controller.configure(config.encoding, project.local_echo)
-        self.controller.set_ignore_origin(not config.origin_mode)
         self._show_connection()
         history = History(home() / "history" / f"{project.id}.json")
         self.command_panel.set_project(lambda: self.project.commands, history)
         # Per project, like the history; folder and file names: core/snapshots.py.
         store = SnapshotStore(home() / "snapshots" / project.id)
-        self.snapshots.set_store(store, project.name, project.snapshots.in_sidebar)
+        self.snapshots.set_store(store, project.name)
         self._show_commands()
         self._show_scripts()
 
@@ -343,22 +384,12 @@ class MainWindow(QMainWindow):
             shortcut.setEnabled(False)
             shortcut.deleteLater()
         self._shortcuts = []
-        used: set[str] = set()
-        problems: list[str] = []
-        for command in self.project.commands.enabled:
-            if not command.shortcut:
-                continue
-            if problem := shortcut_problem(command.shortcut, used):
-                problems.append(f"{command.name}: {problem}")
-                continue
-            sequence = QKeySequence(command.shortcut)
-            used.add(sequence.toString())
-            shortcut = QShortcut(sequence, self)
-            shortcut.setAutoRepeat(False)  # holding the keys must not send again and again
-            shortcut.activated.connect(lambda command=command: self._on_shortcut(command))
+        for key, command in self.project.commands.keys:
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setAutoRepeat(False)  # holding the key must not send again and again
+            use = self._send_at_once if command.key_sends else self.command_panel.load
+            shortcut.activated.connect(lambda use=use, text=command.command: use(text))
             self._shortcuts.append(shortcut)
-        if problems:
-            self.command_panel.show_error("Shortcuts not used: " + "; ".join(problems))
 
     def _save_project(self) -> bool:
         try:
@@ -371,7 +402,11 @@ class MainWindow(QMainWindow):
 
     def save_project(self) -> None:
         if self._save_project():
-            self.command_panel.show_info(f"Saved {self.file.path}")
+            self.show_info(f"Saved {self.file.path}")
+
+    def show_info(self, text: str) -> None:
+        """For a moment in the status bar, in place of the connection; errors are in the history (ADR-031)."""
+        self.statusBar().showMessage(text, _INFO_MS)
 
     def ask(self, text: str) -> bool:
         return QMessageBox.question(self, "termy", text) is QMessageBox.StandardButton.Yes
@@ -452,6 +487,19 @@ class MainWindow(QMainWindow):
             self._save_project()
             self._show_project()
 
+    def _edit_size(self) -> None:
+        if self.view == SNAPSHOT or self.player is not None:
+            self.show_info("This is the size of what is shown now. The live screen has its own.")
+            return
+        dialog = SizeDialog(self._screen.cols, self._screen.rows, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.set_size(dialog.cols.value(), dialog.rows.value())
+
+    def set_size(self, cols: int, rows: int) -> None:
+        self.project.terminal = replace(self.project.terminal, cols=cols, rows=rows)
+        self._save_project()
+        self.terminal.resize_screen(cols, rows)
+
     # ------------------------------------------------------------------ commands
 
     def _manage_commands(self) -> None:
@@ -471,7 +519,7 @@ class MainWindow(QMainWindow):
             self.command_panel.show_error(str(e))
             return
         if self._save_project():
-            self.command_panel.show_info(f"Added to the catalog: {text}")
+            self.show_info(f"Added to the catalog: {text}")
         self._show_commands()
 
     # ------------------------------------------------------------------ recording
@@ -499,15 +547,14 @@ class MainWindow(QMainWindow):
     def stop_recording(self) -> None:
         if self.controller.recorder:
             self.controller.stop_recording()
-            self.command_panel.show_info(f"Recorded to {self.last_recording}")
+            self.show_info(f"Recorded to {self.last_recording}")
 
     def _show_recording(self) -> None:
         recorder = self.controller.recorder
         for action in (self._pause_action, self._stop_action):
             action.setEnabled(recorder is not None)
         can_take = self.player is None and self.view != SNAPSHOT
-        self._snapshot_action.setEnabled(can_take)
-        self.snapshots.take_button.setEnabled(can_take)
+        self.snapshots.take_action.setEnabled(can_take)
         self._start_action.setEnabled(recorder is None and self.player is None)
         self._save_recording_action.setEnabled(self.last_recording is not None)
         self._pause_action.setText("&Resume" if recorder and recorder.paused else "&Pause")
@@ -536,7 +583,7 @@ class MainWindow(QMainWindow):
         except OSError as e:
             self.command_panel.show_error(f"The recording could not be saved: {e}")
             return
-        self.command_panel.show_info(f"Saved as {path}")
+        self.show_info(f"Saved as {path}")
 
     # ------------------------------------------------------------------ playback
 
@@ -646,20 +693,28 @@ class MainWindow(QMainWindow):
 
     def _show_view(self) -> None:
         looks = {
-            LIVE: (self._appearance.margin, "", ""),
+            LIVE: ("", "", "", ""),
             PAUSED: (
                 _PAUSED_COLOR,
-                "⏸ Display paused. Data keeps arriving and is recorded; it is shown after resuming.",
-                "Resume (Pause)",
+                "⏸ Paused",
+                "Data keeps arriving and is recorded; it is shown after resuming.\nKey: Pause",
+                "Resume",
             ),
-            SNAPSHOT: (_SNAPSHOT_COLOR, "", "Back to Live (Esc)"),
+            SNAPSHOT: (
+                _SNAPSHOT_COLOR,
+                "",
+                "The device's output goes on underneath.\nKey: Esc",
+                "Back to Live",
+            ),
         }
-        margin, text, button = looks[self.view]
-        if self.view == SNAPSHOT and (s := self._shown_snapshot):
-            text = f"📷 Snapshot {when(s.taken)}, {s.reason}. The device's output goes on underneath."
-        self.terminal.set_colors(self._appearance.foreground, self._appearance.background, margin)
+        color, text, tip, button = looks[self.view]
+        shown = self._shown_snapshot if self.view == SNAPSHOT else None
+        if shown:
+            text = f"📷 Snapshot {when(shown.taken)}, {shown.reason}"
+        self.snapshots.show_current(shown)
         self.banner.setVisible(self.view != LIVE)
-        self.banner.setStyleSheet(f"#banner {{ background: {margin}; }} QLabel {{ color: white; }}")
+        self.banner.setStyleSheet(f"#banner {{ background: {color}; }} QLabel {{ color: white; }}")
+        self.banner.setToolTip(f"{text}\n{tip}" if text else "")  # a small window cuts the text off
         self._banner_text.setText(text)
         self.banner_button.setText(button)
         self._pause_display_action.setChecked(self.view == PAUSED)
@@ -671,7 +726,7 @@ class MainWindow(QMainWindow):
         self.command_panel.input.setFocus()
 
     def take_snapshot(self) -> None:
-        """Of the screen as it is shown, also without a recording (user, 2026-12-03). Into the sidebar and the
+        """Of the screen as it is shown, also without a recording (user, 2026-12-03). Into the menu and the
         clipboard; into the recording as well, if one is running."""
         if self.player is not None or self.view == SNAPSHOT:
             return
@@ -679,14 +734,14 @@ class MainWindow(QMainWindow):
         self.controller.take_snapshot()
         taken = datetime.now().astimezone()
         snapshot = Snapshot(taken, "manual", dump_snapshot(self.terminal.model), recorded)
-        self.snapshots.add(snapshot)
-        self.snapshots.copy([snapshot], html=True)
-        self.command_panel.show_info(f"Snapshot {when(taken)} taken and copied to the clipboard")
+        self.snapshots.store.add(snapshot)
+        self.snapshots.copy(snapshot)
+        self.show_info(f"Snapshot {when(taken)} taken and copied to the clipboard")
 
     def _on_recorded_snapshot(self, why: str, screen: dict[str, Any]) -> None:
-        """Automatic snapshots of a recording, unless the project keeps them out of the sidebar."""
-        if why != "manual" and self.project.snapshots.in_sidebar:
-            self.snapshots.add(Snapshot(datetime.now().astimezone(), why, screen, True), select=False)
+        """Automatic snapshots of a recording."""
+        if why != "manual":
+            self.snapshots.store.add(Snapshot(datetime.now().astimezone(), why, screen, True))
 
     def _snapshot_html(self, data: dict[str, Any]) -> str:
         screen = Screen()
@@ -709,16 +764,10 @@ class MainWindow(QMainWindow):
         self.terminal.set_font(
             QFont(a.font_family, a.font_size) if a.font_family else monospaced(a.font_size)
         )
-        self.terminal.set_colors(a.foreground, a.background, a.margin)
-        self.terminal.set_cursor_style(a.cursor)
+        self.terminal.set_colors(a.foreground, a.background)
         self.terminal.set_cursor_shown(bool(a.show_cursor))
         self._cursor_action.setChecked(bool(a.show_cursor))
-        self._position_actions[a.position].setChecked(True)
-        self._show_position()
         self.command_panel.strip.set_rows(a.history_rows, self.command_panel.input.history.entries)
-        self._time_actions[a.times].setChecked(True)
-        self.command_panel.strip.set_times(a.times)
-        self._show_view()  # the margin tells a paused display or a snapshot
 
     def _change_appearance(self, **changes: object) -> None:
         self.settings.appearance = replace(self.settings.appearance, **changes)  # type: ignore[arg-type]
@@ -727,30 +776,12 @@ class MainWindow(QMainWindow):
     def _toggle_cursor(self) -> None:
         self._change_appearance(show_cursor=int(self._cursor_action.isChecked()))
 
-    def _shown_menu(self, menu: QMenu, setting: str) -> dict[str, QAction]:
-        group = QActionGroup(menu)
-        actions: dict[str, QAction] = {}
-        for name, text in (("off", "&Off"), ("hover", "Under the &Mouse"), ("always", "&Always")):
-            action = self._action(menu, text, lambda name=name: self._change_appearance(**{setting: name}))
-            action.setCheckable(True)
-            group.addAction(action)
-            actions[name] = action
-        return actions
-
     def _on_hovered(self, row: int, column: int) -> None:
-        self._hovered = (row, column)
-        if row:
-            self._last_hovered = (row, column)
-        self._show_position()
+        if row:  # the last ones stay when the mouse leaves the grid
+            self._show_position(row, column)
 
-    def _show_position(self) -> None:
-        """Row and column under the mouse; "always" keeps the last ones when the mouse leaves the grid."""
-        mode = self._appearance.position
-        row, column = self._last_hovered if mode == "always" else self._hovered
-        text = (
-            f"Row {row or '–'}, Col {column or '–'}" if mode == "always" or (mode == "hover" and row) else ""
-        )
-        self._position_label.setText(text)
+    def _show_position(self, row: int = 0, column: int = 0) -> None:
+        self._position_label.setText(f"Row {row or '–'}, Col {column or '–'}")
 
     def _show_selection(self) -> None:
         """Like an editor: how much is selected, and the size of the shown screen."""
@@ -759,6 +790,11 @@ class MainWindow(QMainWindow):
         self._selection_label.setVisible(bool(count))
         model = self.terminal.model
         self._size_label.setText(f"{model.cols} \N{MULTIPLICATION SIGN} {model.rows}")
+        label = self._position_label
+        widest = "Row {}, Col {}".format(*("8" * len(str(n)) for n in (model.rows, model.cols)))
+        margins = label.contentsMargins()
+        width = label.fontMetrics().horizontalAdvance(widest) + margins.left() + margins.right()
+        label.setFixedWidth(width + 2)
 
     def unsupported_text(self) -> str:
         counts = self._screen.unsupported.most_common()
@@ -799,7 +835,7 @@ class MainWindow(QMainWindow):
         if self.runner.script:
             progress = self.runner.progress
             self.runner.stop()
-            self.command_panel.show_info(f"Script stopped ({progress})")
+            self.show_info(f"Script stopped ({progress})")
 
     def _show_script(self) -> None:
         running = self.runner.script is not None
@@ -885,17 +921,17 @@ class MainWindow(QMainWindow):
         self.command_panel.input.setFocus()
 
     def connect_at_start(self) -> None:
-        """One try, if that is set and a project was loaded."""
+        """One try, if that is set and the loaded project says to what. A new one doesn't."""
         if not self._appearance.connect_at_start or not self.file.path.exists():
             return
         can = self.project.can
         if kind_of(self.project) == CAN and not can.net and not can.channel:
-            self.command_panel.show_error("Not connected at start: choose a net or an adapter first.")
-        else:
-            self.connect_device()
+            return
+        self.connect_device()
 
     def _show_connection(self) -> None:
         """What the project connects to, and what can be done now."""
+        self.statusBar().clearMessage()  # it hides what is shown now
         state, kind, target = self.controller.state, kind_of(self.project), target_of(self.project)
         name = f"{kind.upper()}: "
         self._connection_summary.setText(
@@ -924,16 +960,25 @@ class MainWindow(QMainWindow):
     def _send_line(self, command: str) -> bool:
         return self.controller.send(command + LINE_ENDINGS[self.project.line_ending])
 
+    def _send_script_line(self, command: str) -> bool:
+        """Every run goes into the history (user, 2026-12-12)."""
+        script = self.runner.script
+        if not self._send_line(command):
+            return False
+        if script:
+            self.command_panel.remember(command, script.name)
+        return True
+
+    def clear_history(self, scripts_only: bool = False) -> None:
+        entries = self.command_panel.input.history.entries
+        count = sum(1 for e in entries if e.script) if scripts_only else len(entries)
+        what = "commands of scripts" if scripts_only else "commands"
+        if not count or self.ask(f"Delete {count} {what} from the history? This can't be undone."):
+            self.command_panel.clear_history(scripts_only)
+
     def _on_submitted(self, command: str) -> None:
         if self._send_line(command):
             self.command_panel.accepted(command)
-
-    def _on_shortcut(self, command: Command) -> None:
-        sends = command.shortcut_sends
-        if sends if sends is not None else self._appearance.shortcut_sends:
-            self._send_at_once(command.command)
-        else:
-            self.command_panel.load(command.command)
 
     def _send_at_once(self, command: str) -> None:
         """From a button, the history or a shortcut. What is being typed stays.
@@ -952,11 +997,8 @@ class MainWindow(QMainWindow):
         self.stop_recording()
         self.controller.disconnect_from()
         self._channel.close()
+        self.command_panel.flush()
         self.settings.save_window(self.saveGeometry(), self.saveState(_WINDOW_STATE))
-        sidebar = self.snapshot_sidebar
-        docked = sidebar.isVisible() and not sidebar.minimized and not sidebar.isFloating()
-        width = sidebar.width() if docked else sidebar.width_before
-        self.settings.save_sidebar(sidebar.objectName(), sidebar.minimized, width)
         super().closeEvent(event)
 
 

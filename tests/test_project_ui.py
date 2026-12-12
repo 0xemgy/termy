@@ -7,12 +7,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QAction, QColor
-from PySide6.QtWidgets import QHeaderView, QMenu
+from PySide6.QtCore import QItemSelectionModel, QMimeData, QPoint, QPointF, Qt
+from PySide6.QtGui import QAction, QColor, QDropEvent
+from PySide6.QtWidgets import QHeaderView, QMenu, QPushButton
 from pytestqt.qtbot import QtBot
 
 from termy.core.commands import Catalog, Command
+from termy.core.history import History
 from termy.core.project import (
     CanConfig,
     Project,
@@ -25,10 +26,10 @@ from termy.core.project import (
 from termy.term.parser import Parser
 from termy.term.screen import Screen
 from termy.transport.base import State, Transport
-from termy.ui import dialogs, main_window
+from termy.ui import command_manager, dialogs, main_window
 from termy.ui.command_buttons import CommandButtons
-from termy.ui.command_manager import CommandManager, shortcut_problem
-from termy.ui.dialogs import ProjectDialog, SettingsDialog
+from termy.ui.command_manager import ALIAS, COMMAND, SENDS, CommandManager, Row
+from termy.ui.dialogs import ProjectDialog, SettingsDialog, SizeDialog
 from termy.ui.fonts import monospaced
 from termy.ui.main_window import MainWindow
 from termy.ui.settings import Appearance, Settings
@@ -54,7 +55,7 @@ class Loopback(Transport):
 @pytest.fixture
 def window(qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[MainWindow]:
     project = Project("Bench")
-    project.commands.add(Command("motor start", "start", category="Motor"))
+    project.commands.add(Command("motor start", "start"))
     file = ProjectFile(tmp_path / "bench.termy", project)
     file.save()
     window = MainWindow(project_path=file.path)
@@ -107,7 +108,7 @@ def test_a_bad_file_leaves_everything_as_it_is(window: MainWindow, tmp_path: Pat
         window.open_project(path)
         assert window.project.name == "Bench"
         assert window.controller.state is State.CONNECTED
-    assert "missing" in window.command_panel.feedback.text()
+    assert "missing" in "\n".join(window.command_panel.strip.notes)
 
 
 def test_opening_asks_while_connected(
@@ -199,8 +200,23 @@ def manager_for(qtbot: QtBot, *commands: Command) -> CommandManager:
 
 
 def set_row(manager: CommandManager, row: int, *texts: str) -> None:
-    for column, text in enumerate(texts):
+    """Command and alias."""
+    for column, text in zip((COMMAND, ALIAS), texts, strict=False):
         manager._item(row, column).setText(text)
+
+
+def select(manager: CommandManager, *rows: int) -> None:
+    """As Ctrl+click does."""
+    manager.table.clearSelection()
+    manager.table.setCurrentCell(rows[0], COMMAND, QItemSelectionModel.SelectionFlag.NoUpdate)
+    for row in rows:
+        index = manager.table.model().index(row, 0)
+        flags = QItemSelectionModel.SelectionFlag
+        manager.table.selectionModel().select(index, flags.Select | flags.Rows)
+
+
+def commands_of(manager: CommandManager) -> list[str]:
+    return [row.command for row in manager.rows]
 
 
 def test_manager_adds_with_the_command_alone(qtbot: QtBot) -> None:
@@ -213,18 +229,131 @@ def test_manager_adds_with_the_command_alone(qtbot: QtBot) -> None:
     assert manager.catalog.by_command("version") == Command("version", extra={"x": 1})
 
 
-def test_manager_duplicates_and_deletes(qtbot: QtBot) -> None:
-    manager = manager_for(qtbot, Command("a", "x", "text", "cat", "F9"), Command("b"))
-    manager.table.selectRow(0)
+def test_manager_duplicates_and_keeps_the_command_selected(qtbot: QtBot) -> None:
+    manager = manager_for(qtbot, Command("a", "x", {"y": 1}, False), Command("b"), Command("c"))
+    select(manager, 0)
     manager.duplicate()
-    manager.table.clearSelection()  # an earlier test may have left Ctrl pressed
-    manager.table.selectRow(2)
+    assert (manager._selected(), manager.table.currentRow()) == ([0], 0)
+    manager.duplicate()
+    assert commands_of(manager) == ["a", "a (copy 2)", "a (copy)", "b", "c"]
+    select(manager, 0, 3)
+    manager.duplicate()
+    assert manager._selected() == [0, 4], "each original, although the copies moved them"
+    manager.undo()
+    select(manager, 1, 3)
     manager.delete()
+    assert manager._selected() == [1], "what is there now"
     manager.accept()
     assert list(manager.catalog) == [
-        Command("a", "x", "text", "cat", "F9"),
-        Command("a (copy)", "", "text", "cat"),
+        Command("a", "x", {"y": 1}, False),
+        Command("a (copy)", "", {"y": 1}, False),
+        Command("c"),
     ]
+
+
+def test_buttons_of_the_manager_leave_the_focus_in_the_table(qtbot: QtBot) -> None:
+    manager = manager_for(qtbot, Command("a"), Command("b"))
+    buttons = {b.text(): b for b in manager.findChildren(QPushButton)}
+    manager.show()
+    manager.search.setFocus()
+    select(manager, 1)
+    for name in ("Duplicate", "Up", "Down", "Delete"):
+        assert buttons[name].focusPolicy() is Qt.FocusPolicy.NoFocus
+        buttons[name].click()
+        assert manager.table.currentRow() == 1 - (name == "Up"), name
+        assert manager.focusWidget() is manager.table, name
+
+
+def test_manager_moves_rows(qtbot: QtBot) -> None:
+    manager = manager_for(qtbot, *(Command(c) for c in "abcde"))
+    select(manager, 1)
+    manager.move_selected(-1)
+    manager.move_selected(-1)
+    assert (commands_of(manager), manager._selected()) == (list("bacde"), [0]), "the first one stays"
+    select(manager, 0, 2)
+    manager.table.dropped.emit(5)  # dragged below the last row
+    assert (commands_of(manager), manager._selected()) == (list("adebc"), [3, 4])
+    manager.table.dropped.emit(1)
+    assert (commands_of(manager), manager._selected()) == (list("abcde"), [1, 2])
+    manager.move_selected(1)
+    assert commands_of(manager) == list("adbce")
+    assert keys_shown(manager) == ["F1", "F2", "F3", "F4", "F5"]
+
+
+def test_a_drop_moves_rows_and_not_cells(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+    manager = manager_for(qtbot, *(Command(c) for c in "abc"))
+    manager.show()
+    select(manager, 0)
+    below_c = QPointF(manager.table.visualItemRect(manager._item(2, 0)).bottomLeft())
+    none = Qt.KeyboardModifier.NoModifier
+    data = QMimeData()
+    event = QDropEvent(below_c, Qt.DropAction.MoveAction, data, Qt.MouseButton.LeftButton, none)
+    monkeypatch.setattr(QDropEvent, "source", lambda _: manager.table)
+    manager.table.dropEvent(event)
+    assert commands_of(manager) == ["b", "c", "a"]
+    assert event.dropAction() is Qt.DropAction.IgnoreAction, "Qt must not delete the row"
+
+
+def test_manager_undo_and_redo(qtbot: QtBot) -> None:
+    manager = manager_for(qtbot, Command("a"), Command("b"))
+    manager.undo()
+    set_row(manager, 0, "a2")
+    manager._item(1, SENDS).setCheckState(Qt.CheckState.Unchecked)
+    select(manager, 0)
+    manager.delete()
+    assert commands_of(manager) == ["b"]
+    manager.undo()
+    assert commands_of(manager) == ["a2", "b"] and not manager.rows[1].sends
+    manager.undo()
+    manager.undo()
+    assert commands_of(manager) == ["a", "b"] and manager.rows[1].sends
+    manager.redo()
+    assert commands_of(manager) == ["a2", "b"]
+    set_row(manager, 1, "b2")
+    manager.redo()
+    assert commands_of(manager) == ["a2", "b2"], "a change ends what can be redone"
+
+
+def test_manager_copies_and_pastes(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+    content = QMimeData()
+
+    class Board:
+        def setMimeData(self, data: QMimeData) -> None:
+            nonlocal content
+            content = data
+
+        def mimeData(self) -> QMimeData:
+            return content
+
+    monkeypatch.setattr(command_manager, "QGuiApplication", SimpleNamespace(clipboard=Board))
+    manager = manager_for(qtbot, Command("a", "x", {"y": 1}, False), Command("b"), Command("c"))
+    manager.paste()
+    assert len(manager.rows) == 3, "nothing to paste"
+    select(manager, 0)
+    manager.copy()
+    assert content.text() == "x\ta\n"
+    select(manager, 1)
+    manager.paste()
+    assert commands_of(manager) == ["a", "b", "a (copy)", "c"] and manager._selected() == [2]
+    assert manager.rows[2] == Row("", "a (copy)", False, {"y": 1})
+    select(manager, 0)
+    manager.cut()
+    select(manager, 2)
+    manager.paste()
+    assert commands_of(manager) == ["b", "a (copy)", "c", "a"]
+    assert manager.rows[3].alias == "x", "free again after cutting"
+    content = QMimeData()
+    content.setText("version\n\nst\tstatus\n")
+    manager.paste()
+    assert manager.rows[4:] == [Row("", "version"), Row("st", "status")]
+
+
+def test_hidden_rows_are_not_deleted(qtbot: QtBot) -> None:
+    manager = manager_for(qtbot, Command("motor start"), Command("version"))
+    select(manager, 0, 1)
+    manager.search.setText("motor")
+    manager.delete()
+    assert commands_of(manager) == ["version"]
 
 
 @pytest.mark.parametrize(
@@ -234,13 +363,10 @@ def test_manager_duplicates_and_deletes(qtbot: QtBot) -> None:
         (("b", "x"), "already in use"),
         (("", "alias"), "empty"),
         (("b", "two words"), "not one word"),
-        (("b", "", "", "", "Ctrl+R"), "only F1 to F12"),
-        (("b", "", "", "", "F9"), "used twice"),
-        (("b", "", "", "", "nonsense"), "not a shortcut"),
     ],
 )
 def test_manager_explains_what_is_wrong(qtbot: QtBot, row: tuple[str, ...], problem: str) -> None:
-    manager = manager_for(qtbot, Command("a", "x", shortcut="F9"))
+    manager = manager_for(qtbot, Command("a", "x"))
     manager.add()
     set_row(manager, 1, *row)
     manager.accept()
@@ -249,43 +375,21 @@ def test_manager_explains_what_is_wrong(qtbot: QtBot, row: tuple[str, ...], prob
     assert len(manager.catalog) == 1
 
 
-@pytest.mark.parametrize("text", ["F1", "F9", "F12", "f5"])
-def test_usable_shortcuts(text: str) -> None:
-    assert shortcut_problem(text, set()) == ""
+def keys_shown(manager: CommandManager) -> list[str]:
+    items = [manager.table.verticalHeaderItem(r) for r in range(manager.table.rowCount())]
+    return [item.text() for item in items if item]
 
 
-@pytest.mark.parametrize("text", ["M", "Space", "Ctrl+1", "Ctrl+C", "", "Ctrl+S", "Shift+F1", "F13", "Alt+S"])
-def test_unusable_shortcuts(text: str) -> None:
-    """Only F1 to F12, as in the tool termy replaces (user, 2026-12-03)."""
-    assert shortcut_problem(text, set())
-
-
-def test_manager_enables_and_sets_what_the_shortcut_does(qtbot: QtBot) -> None:
-    manager = manager_for(
-        qtbot, Command("a", shortcut="F1"), Command("b", enabled=False, shortcut_sends=True)
-    )
-    assert [manager.is_enabled(0), manager.is_enabled(1)] == [True, False]
-    assert [manager.choice(0).currentData(), manager.choice(1).currentData()] == [None, True]
-    manager.set_enabled(0, False)
-    manager.choice(0).setCurrentIndex(manager.choice(0).findData(False))
-    manager.add()
-    set_row(manager, 2, "c")
-    assert manager.is_enabled(2), "a new command is enabled"
-    assert manager.choice(2).currentData() is None, "and does what the settings say"
-    manager.table.clearSelection()
-    manager.table.selectRow(1)
-    manager.duplicate()
-    manager.accept()
-    assert [(c.command, c.enabled, c.shortcut_sends) for c in manager.catalog] == [
-        ("a", False, False),
-        ("b", False, True),
-        ("b (copy)", False, None),
-        ("c", True, None),
-    ]
+def test_only_the_first_twelve_rows_have_a_key(qtbot: QtBot) -> None:
+    manager = manager_for(qtbot, *(Command(f"c{i}") for i in range(14)))
+    assert keys_shown(manager)[11:] == ["F12", "13", "14"]
+    manager.table.selectRow(0)
+    manager.delete()
+    assert keys_shown(manager)[11:] == ["F12", "13"]
 
 
 def test_manager_search(qtbot: QtBot) -> None:
-    manager = manager_for(qtbot, Command("motor start", category="Motor"), Command("version"))
+    manager = manager_for(qtbot, Command("motor start"), Command("version"))
     manager.search.setText("MOTOR")
     assert [manager.table.isRowHidden(r) for r in range(2)] == [False, True]
 
@@ -296,9 +400,9 @@ def test_every_column_of_the_manager_can_be_resized(qtbot: QtBot) -> None:
     header = manager.table.horizontalHeader()
     modes = {header.sectionResizeMode(c) for c in range(header.count())}
     assert modes == {QHeaderView.ResizeMode.Interactive}
-    category = header.sectionSize(3)
-    header.resizeSection(2, 600)
-    assert (header.sectionSize(2), header.sectionSize(3)) == (600, category)
+    alias = header.sectionSize(0)
+    header.resizeSection(1, 600)
+    assert (header.sectionSize(0), header.sectionSize(1)) == (alias, 600)
 
 
 def test_manager_import_and_export(qtbot: QtBot, tmp_path: Path) -> None:
@@ -314,12 +418,14 @@ def test_manager_import_and_export(qtbot: QtBot, tmp_path: Path) -> None:
 
 
 def test_changed_commands_are_saved_and_used(window: MainWindow, qtbot: QtBot) -> None:
-    window.set_commands(Catalog([Command("page main", "pm", shortcut="F9")]))
+    window.set_commands(Catalog([Command("page main", "pm")]))
     assert [c.command for c in load(window.file.path).project.commands] == ["page main"]
+    transport = Loopback()
+    window.controller.connect_to(transport)
     line = window.command_panel.input
     line.setFocus()
-    qtbot.keyClick(line, Qt.Key.Key_F9)
-    qtbot.waitUntil(lambda: line.text() == "page main")
+    qtbot.keyClick(line, Qt.Key.Key_F1)
+    qtbot.waitUntil(lambda: transport.sent == b"page main\r")
 
 
 class Buttons:
@@ -341,8 +447,8 @@ class Buttons:
 
 CATALOG = Catalog(
     [
-        Command("motor start", "start", "Start it", "Motor", "F1"),
-        Command("motor stop", "stop", category="Motor", enabled=False),
+        Command("motor start", "start"),
+        Command("motor stop", "stop"),
         Command("version"),
     ]
 )
@@ -350,10 +456,10 @@ CATALOG = Catalog(
 
 def test_buttons_show_name_and_key(qtbot: QtBot) -> None:
     b = Buttons(qtbot, CATALOG)
-    assert [x.text() for x in b.bar.buttons] == ["start (F1)", "stop", "version"]
-    assert b.bar.buttons[0].toolTip().startswith("motor start\nStart it\n")
-    b.bar.set_commands([Command("a & b"), Command("x" * 40)])
-    assert [x.text() for x in b.bar.buttons] == ["a && b", "x" * 29 + "…"]
+    assert [x.text() for x in b.bar.buttons] == ["start (F1)", "stop (F2)", "version (F3)"]
+    assert b.bar.buttons[0].toolTip().startswith("motor start\n")
+    b.bar.set_commands(Catalog([Command("a & b"), Command("x" * 40)]))
+    assert [x.text() for x in b.bar.buttons] == ["a && b (F1)", "x" * 29 + "… (F2)"]
 
 
 def test_buttons_left_click_sends_right_click_inserts(qtbot: QtBot) -> None:
@@ -373,13 +479,17 @@ def test_a_double_click_on_a_button_sends_once(qtbot: QtBot) -> None:
     assert b.sent == ["version"]
 
 
-def test_a_disabled_command_does_nothing_and_looks_so(qtbot: QtBot) -> None:
-    b = Buttons(qtbot, CATALOG)
-    b.click(1)
-    b.click(1, Qt.MouseButton.RightButton)
-    assert (b.sent, b.loaded) == ([], [])
-    assert not b.bar.buttons[1].isEnabled()
-    assert "Disabled" in b.bar.buttons[1].toolTip()
+def test_the_button_under_the_mouse_is_highlighted(window: MainWindow, qtbot: QtBot) -> None:
+    window.show()
+    window.set_commands(Catalog([Command("motor start"), Command("stop")]))
+    qtbot.wait(50)
+    window.command_buttons.buttons[1].setEnabled(False)
+    for button, changes in zip(window.command_buttons.buttons, (True, False), strict=True):
+        point = QPoint(4, button.height() // 2)
+        size, color = button.size(), button.grab().toImage().pixelColor(point)
+        button.setAttribute(Qt.WidgetAttribute.WA_UnderMouse)
+        assert (button.grab().toImage().pixelColor(point) != color) is changes
+        assert button.sizeHint() == button.size() == size
 
 
 def test_buttons_wrap_and_vanish_without_commands(window: MainWindow, qtbot: QtBot) -> None:
@@ -428,69 +538,37 @@ def test_the_history_sends_through_the_same_path(window: MainWindow) -> None:
     assert window.command_panel.input.text() == "set <name>", "placeholders have to be filled in"
 
 
-def test_a_shortcut_loads_or_sends_as_set(window: MainWindow) -> None:
+def test_the_first_twelve_commands_have_the_function_keys(window: MainWindow) -> None:
+    """User, 2026-12-12: by position. Whether a key sends is set for each command."""
     transport = Loopback()
     window.controller.connect_to(transport)
-    window.project.commands.add(Command("stop", shortcut="F1"))
-    window.project.commands.add(Command("set <x>", shortcut="F2"))
-    window._show_commands()
-    stop, placeholder = window._shortcuts
+    commands = [Command("stop"), Command("set <x>"), Command("careful", key_sends=False)]
+    window.set_commands(Catalog([*commands, *(Command(f"c{i}") for i in range(12))]))
+    assert [s.key().toString() for s in window._shortcuts] == [f"F{i}" for i in range(1, 13)]
+    assert [b.text() for b in window.command_buttons.buttons][:2] == ["stop (F1)", "set <x> (F2)"]
+    assert window.command_buttons.buttons[12].text() == "c9"
+    window._shortcuts[2].activated.emit()
+    assert (window.command_panel.input.text(), transport.sent) == ("careful", b"")
+    stop, placeholder = window._shortcuts[:2]
     assert not stop.autoRepeat()
-    stop.activated.emit()
-    assert (window.command_panel.input.text(), transport.sent) == ("stop", b"")
-    window._change_appearance(shortcut_sends=1)
     window.command_panel.input.setText("typing")
     stop.activated.emit()
     assert (window.command_panel.input.text(), transport.sent) == ("typing", b"stop\r")
     placeholder.activated.emit()
     assert (window.command_panel.input.text(), transport.sent) == ("set <x>", b"stop\r")
-    assert Settings().appearance.shortcut_sends == 1
-
-
-def test_a_command_can_override_what_its_shortcut_does(window: MainWindow) -> None:
-    transport = Loopback()
-    window.controller.connect_to(transport)
-    window.set_commands(
-        Catalog(
-            [
-                Command("sends", shortcut="F3", shortcut_sends=True),
-                Command("loads", shortcut="F4", shortcut_sends=False),
-                Command("off", shortcut="F5", enabled=False),
-            ]
-        )
-    )
-    assert len(window._shortcuts) == 2, "a disabled command has no shortcut"
-    sends, loads = window._shortcuts
-    for setting in (0, 1):
-        window._change_appearance(shortcut_sends=setting)
-        window.command_panel.input.clear()
-        sends.activated.emit()
-        loads.activated.emit()
-        assert window.command_panel.input.text() == "loads"
-    assert transport.sent == b"sends\rsends\r"
-
-
-def test_shortcuts_that_can_not_be_used_are_reported(window: MainWindow) -> None:
-    window.set_commands(Catalog([Command("a", shortcut="Ctrl+1"), Command("b", shortcut="F9")]))
-    assert len(window._shortcuts) == 1
-    assert (
-        "Shortcuts not used: a: Ctrl+1 can't be used: only F1 to F12" in window.command_panel.feedback.text()
-    )
-    kept = load(window.file.path).project.commands.by_command("a")
-    assert kept is not None and kept.shortcut == "Ctrl+1", "kept in the file"
 
 
 def test_buttons_without_connection_explains(window: MainWindow) -> None:
     window.command_buttons.send_requested.emit("motor start")
-    assert "Not connected" in window.command_panel.feedback.text()
-    assert window.command_panel.strip.shown == []
+    assert "Not connected" in "\n".join(window.command_panel.strip.notes)
+    assert window.command_panel.input.history.commands == []
 
 
 def test_the_command_line_stays_at_the_bottom_without_gaps(window: MainWindow, qtbot: QtBot) -> None:
     window._apply_appearance(Appearance(history_rows=8))
     window.terminal.setMinimumHeight(50)
     window.resize(900, 600)
-    for rows, height in ((8, 600), (1, 600), (1, 900), (2, 500)):
+    for rows, height in ((8, 600), (4, 600), (4, 900), (5, 500)):
         window._apply_appearance(Appearance(history_rows=rows))
         window.terminal.setMinimumHeight(50)
         window.resize(900, height)
@@ -501,42 +579,20 @@ def test_the_command_line_stays_at_the_bottom_without_gaps(window: MainWindow, q
         assert panel.input.geometry().top() - panel.strip.geometry().bottom() < 12
 
 
-def test_sidebar_minimizes_to_a_rail_and_comes_back(window: MainWindow, qtbot: QtBot) -> None:
-    sidebar = window.snapshot_sidebar
-    assert not sidebar.isVisible(), "only if the user wants it"
-    sidebar.toggleViewAction().trigger()
-    sidebar.minimize_button.click()
-    assert sidebar.minimized and window._minimize_action.isChecked()
-    qtbot.waitUntil(lambda: sidebar.width() < 60)
-    assert sidebar.rail.isVisible() and not sidebar.content.isVisible()
-    qtbot.mouseClick(sidebar.rail, Qt.MouseButton.LeftButton)
-    assert not sidebar.minimized and not window._minimize_action.isChecked()
-    qtbot.waitUntil(lambda: sidebar.width() > 150)
-    assert sidebar.content.isVisible()
-    window._minimize_action.trigger()
-    assert sidebar.minimized
-
-
-def test_sidebar_hides_and_its_state_survives(window: MainWindow, qtbot: QtBot) -> None:
-    window.snapshot_sidebar.toggleViewAction().trigger()
-    window.snapshot_sidebar.set_minimized(True)
-    window.close()
-    again = MainWindow()
-    qtbot.addWidget(again)
-    again.show()
-    sidebar = again.snapshot_sidebar
-    assert sidebar.isVisible() and sidebar.minimized
-    action = sidebar.toggleViewAction()
-    assert action.shortcut().toString() == "Ctrl+B"
-    action.trigger()
-    assert not sidebar.isVisible(), "hidden completely"
-    again.close()
-
-
 def test_menus(window: MainWindow) -> None:
     found = (a.menu() for a in window.menuBar().actions())
     menus = {m.title().replace("&", ""): m for m in found if isinstance(m, QMenu)}
-    assert list(menus) == ["File", "Edit", "Connection", "View", "Scripts", "Configuration", "Tools", "Help"]
+    assert list(menus) == [
+        "File",
+        "Edit",
+        "Connection",
+        "View",
+        "Scripts",
+        "Snapshots",
+        "Configuration",
+        "Tools",
+        "Help",
+    ]
 
     def texts(name: str) -> list[str]:
         return [a.text().replace("&", "").split("\t")[0] for a in menus[name].actions() if a.text()]
@@ -546,7 +602,8 @@ def test_menus(window: MainWindow) -> None:
     assert texts("Connection") == ["Connect", "Disconnect", "Settings…"]
     assert texts("Scripts") == ["Stop Script"]
     assert texts("Configuration") == ["Commands…", "Scripts…"]
-    assert {"Start Recording", "Take Snapshot"} <= set(texts("Tools"))
+    assert "Start Recording" in texts("Tools")
+    assert texts("Snapshots")[0] == "Take Snapshot"
     keys = {a.shortcut().toString() for a in window.findChildren(QAction)}
     assert {"Ctrl+F3", "Ctrl+F4"} <= keys
     assert not keys & {f"F{n}" for n in range(1, 13)}, "F1 to F12 belong to the commands"
@@ -561,7 +618,7 @@ def test_buttons_load_into_the_input(window: MainWindow) -> None:
 
 
 def test_settings_survive_and_reject_nonsense(termy_home: Path) -> None:
-    changed = Appearance("Consolas", 14, "#00ff00", "#000000", "bar", 0, "always", "off", 6, "#445566", 1, 1)
+    changed = Appearance("Consolas", 14, "#00ff00", "#000000", 0, 6, 0)
     settings = Settings()
     settings.appearance = changed
     del settings
@@ -569,16 +626,16 @@ def test_settings_survive_and_reject_nonsense(termy_home: Path) -> None:
     ini = termy_home / "termy.ini"
     assert ini.exists()
     ini.write_text(
-        "[appearance]\nfont_size=abc\nforeground=nocolor\nmargin=x\ncursor=laser\nposition=x\ntimes=x\nhistory_rows=999\n",
+        "[appearance]\nfont_size=abc\nforeground=nocolor\ncursor=laser\nhistory_rows=0\n",
         encoding="utf-8",
     )
     assert Settings().appearance == Appearance()
 
 
 def test_settings_dialog(qtbot: QtBot) -> None:
-    dialog = SettingsDialog(Appearance(cursor="bar"), monospaced(11))
+    dialog = SettingsDialog(Appearance(show_cursor=0), monospaced(11))
     qtbot.addWidget(dialog)
-    assert dialog.appearance.cursor == "bar"
+    assert dialog.appearance.show_cursor == 0
     dialog.font_size.setValue(16)
     dialog.background.set_color("#102030")
     dialog.history_rows.setValue(7)
@@ -588,13 +645,13 @@ def test_settings_dialog(qtbot: QtBot) -> None:
 
 def test_appearance_is_applied(window: MainWindow) -> None:
     before = window.terminal._cell_height
-    window._apply_appearance(Appearance(font_size=24, background="#102030", history_rows=2))
+    window._apply_appearance(Appearance(font_size=24, background="#102030", history_rows=4))
     assert window.terminal._cell_height > before
     assert window.terminal._bg == QColor("#102030")
-    for command in ("a", "b", "c"):
+    for command in "abcdef":
         window.command_panel.input.history.add(command)
     window.command_panel.strip.show_entries(window.command_panel.input.history.entries)
-    assert window.command_panel.strip.shown == ["a", "b", "c"], "all of them; two rows are visible"
+    assert window.command_panel.strip.shown == list("abcdef"), "all of them; four rows are visible"
     assert window.command_panel.strip.verticalScrollBar().maximum() > 0
 
 
@@ -613,47 +670,99 @@ def test_connecting_at_start(
         window.file.path.unlink()
     window.connect_at_start()
     assert (window.controller.state is State.CONNECTED) is connects
-    missing = "adapter of the project (PCAN_USBBUS1) was not found" in window.command_panel.feedback.text()
+    missing = "adapter of the project (PCAN_USBBUS1) was not found" in "\n".join(
+        window.command_panel.strip.notes
+    )
     assert missing is (kind == "can")
 
 
-def test_the_colour_around_the_terminal_is_a_setting(window: MainWindow, qtbot: QtBot) -> None:
-    window.terminal.setMinimumSize(0, 0)
-    window.resize(1400, 700)
-    window._apply_appearance(Appearance(margin="#804020"))
-    qtbot.wait(20)
-    assert window.terminal.viewport().grab().toImage().pixelColor(1, 1) == QColor("#804020")
+def test_a_project_without_a_connection_is_not_connected_at_start(window: MainWindow) -> None:
+    """The default is to connect, but not before a connection was configured (user, 2026-12-12)."""
+    assert window.settings.appearance.connect_at_start
+    window.project.transport = "can"
+    window.project.can = CanConfig()
+    window.connect_at_start()
+    assert window.controller.state is State.DISCONNECTED
+    assert window.command_panel.strip.notes == [], "no complaint either"
 
 
-@pytest.mark.parametrize(
-    ("style", "corner", "bottom"),
-    [("block", True, True), ("underline", False, True), ("bar", True, True), ("off", False, False)],
-)
-def test_cursor_styles(qtbot: QtBot, style: str, corner: bool, bottom: bool) -> None:
+def test_the_window_is_as_large_as_its_content(window: MainWindow, qtbot: QtBot) -> None:
+    """User, 2026-12-12 (D29). What is added and removed again leaves the same size."""
+    terminal = window.terminal
+
+    def size() -> tuple[int, int]:
+        qtbot.wait(50)
+        assert window.minimumSize() == window.maximumSize() == window.size()
+        grid = (terminal.model.cols * terminal._cell_width, terminal.model.rows * terminal._cell_height)
+        assert terminal.height() == grid[1], "not a pixel more"
+        assert terminal.horizontalScrollBar().maximum() == 0
+        assert window.command_buttons.geometry().bottom() < window.statusBar().geometry().top()
+        return window.width(), window.height()
+
+    start = size()
+    window.command_panel.show_error("long " * 100)
+    window.show_info("long " * 100)
+    assert size() == start, "messages"
+    window.playback_bar.show()
+    assert size()[1] > start[1]
+    window.playback_bar.hide()
+    assert size() == start
+    commands = window.project.commands
+    window.set_commands(Catalog(Command(f"command {i}") for i in range(30)))
+    assert size()[1] > start[1]
+    window.set_commands(commands)
+    assert size() == start
+    window._apply_appearance(Appearance(history_rows=6))
+    assert size()[1] > start[1]
+    window._apply_appearance(Appearance())
+    terminal.resize_screen(60, 15)
+    assert size() < start and size()[1] < start[1]
+    terminal.resize_screen(80, 23)
+    assert size() == start
+
+
+def test_a_grid_larger_than_the_screen_leaves_the_window_to_the_user(
+    window: MainWindow, qtbot: QtBot
+) -> None:
+    window.terminal.resize_screen(80, 300)
+    qtbot.wait(50)
+    assert window.maximumHeight() > window.height()
+    assert window.frameGeometry().height() <= window.screen().availableGeometry().height()
+    window.resize(window.width() - 50, window.height() - 50)
+    window.terminal.resize_screen(80, 23)
+    qtbot.wait(50)
+    assert window.minimumSize() == window.maximumSize()
+
+
+@pytest.mark.parametrize("shown", [True, False])
+def test_the_cursor_is_a_block_or_hidden(qtbot: QtBot, shown: bool) -> None:
     widget = TerminalWidget(Screen(10, 3))
     qtbot.addWidget(widget)
     widget.resize(400, 300)
-    widget.set_cursor_style("block" if style == "off" else style)
-    widget.set_cursor_shown(style != "off")
+    widget.set_cursor_shown(shown)
     widget.show()
     qtbot.waitExposed(widget)
     image = widget.viewport().grab().toImage()
     scale = image.devicePixelRatio()
-    foreground = QColor("#d4d4d4")
-
-    def lit(y: float) -> bool:
-        return image.pixelColor(int((widget._left + 0.5) * scale), int(y * scale)) == foreground
-
-    assert (lit(2), lit(widget._cell_height - 1)) == (corner, bottom)
+    for y in (2, widget._cell_height - 1):
+        color = image.pixelColor(int((widget._left + 0.5) * scale), int(y * scale))
+        assert (color == QColor("#d4d4d4")) is shown
 
 
-def test_window_geometry_is_remembered(window: MainWindow, qtbot: QtBot) -> None:
-    window.resize(900, 500)
-    size = window.size()
+def test_the_position_of_the_window_is_remembered(window: MainWindow, qtbot: QtBot) -> None:
+    window.show()
+    window.move(window.pos() + QPoint(30, 20))
+    qtbot.wait(50)
+    position, size = window.pos(), window.size()
+    window.showMaximized()  # as older versions could store it
+    window.showNormal()
     window.close()
     again = MainWindow()
     qtbot.addWidget(again)
-    assert again.size() == size
+    again.show()
+    qtbot.wait(50)
+    assert (again.pos(), again.size()) == (position, size)
+    assert not again.isMaximized()
     again.close()
 
 
@@ -677,26 +786,44 @@ def test_the_cursor_can_be_switched_off(window: MainWindow) -> None:
 def test_row_and_column(window: MainWindow) -> None:
     label = window._position_label
     terminal = window.terminal
-    assert label.text() == ""
-    window._position_actions["always"].trigger()
     assert label.text() == "Row –, Col –"
-    window._position_actions["hover"].trigger()
-    assert label.text() == ""
+    width = label.width()
     terminal.hovered.emit(3, 14)
     assert label.text() == "Row 3, Col 14"
-    terminal.hovered.emit(0, 0)
-    assert label.text() == ""
-    window._position_actions["always"].trigger()
     window._screen.y, window._screen.x = 4, 6
     window.controller.screen_changed.emit()
-    assert label.text() == "Row 3, Col 14", "the last one; the cursor of the device would flicker"
-    terminal.hovered.emit(1, 1)
-    assert label.text() == "Row 1, Col 1"
     terminal.hovered.emit(0, 0)
-    assert label.text() == "Row 1, Col 1"
-    window._position_actions["off"].trigger()
-    assert label.text() == ""
-    assert Settings().appearance.position == "off"
+    assert label.text() == "Row 3, Col 14", "the last one; the cursor of the device would flicker"
+    terminal.hovered.emit(23, 80)
+    assert label.sizeHint().width() <= label.maximumWidth(), "the widest one fits"
+    assert label.width() == width and label.minimumWidth() == label.maximumWidth()
+
+
+def test_the_size_can_be_changed_in_the_status_bar(
+    window: MainWindow, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fill_in(dialog: SizeDialog) -> int:
+        assert (dialog.cols.value(), dialog.rows.value()) == (80, 23)
+        dialog.cols.setValue(100)
+        dialog.rows.setValue(30)
+        return 1
+
+    monkeypatch.setattr(SizeDialog, "exec", fill_in)
+    window.show()
+    qtbot.mouseClick(window._size_label, Qt.MouseButton.LeftButton)
+    assert (window._screen.cols, window._screen.rows) == (100, 30)
+    stored = load(window.file.path).project.terminal
+    assert (stored.cols, stored.rows) == (100, 30)
+    assert window._size_label.text() == "100 \N{MULTIPLICATION SIGN} 30"
+
+
+def test_there_is_no_margin_beside_the_grid(window: MainWindow, qtbot: QtBot) -> None:
+    window.show()
+    qtbot.wait(50)
+    terminal = window.terminal
+    assert terminal.viewport().width() == terminal.model.cols * terminal._cell_width
+    assert terminal._left == 0
+    assert terminal.width() == terminal.viewport().width(), "no empty scroll bar either"
 
 
 def test_hovering_reports_the_cell(qtbot: QtBot) -> None:
@@ -735,20 +862,6 @@ def test_unsupported_sequences_can_be_copied(
     assert dialog.text.isReadOnly()
 
 
-def test_origin_mode_is_a_project_setting(window: MainWindow, qtbot: QtBot) -> None:
-    assert window._screen.ignore_origin, "off by default (user, 2026-12-03)"
-    dialog = ProjectDialog(window.project)
-    qtbot.addWidget(dialog)
-    dialog.origin_mode.setChecked(True)
-    dialog.apply_to(window.project)
-    window.save_project()
-    window._show_project()
-    assert not window._screen.ignore_origin
-    assert load(window.file.path).project.terminal.origin_mode is True
-    dialog.defaults_button.click()
-    assert not dialog.origin_mode.isChecked()
-
-
 def test_the_terminal_asks_for_room_for_all_rows(window: MainWindow) -> None:
     rows, height = window._screen.rows, window.terminal._cell_height
     assert window.terminal.minimumHeight() > height * 3
@@ -758,7 +871,7 @@ def test_the_terminal_asks_for_room_for_all_rows(window: MainWindow) -> None:
 
 
 def test_settings_can_be_restored(qtbot: QtBot) -> None:
-    changed = Appearance("Consolas", 20, "#00ff00", "#102030", "bar", 0, "always", "off", 9, "#445566", 1, 1)
+    changed = Appearance("Consolas", 20, "#00ff00", "#102030", 0, 9, 0)
     dialog = SettingsDialog(changed, monospaced(11))
     qtbot.addWidget(dialog)
     assert dialog.appearance == changed
@@ -767,28 +880,28 @@ def test_settings_can_be_restored(qtbot: QtBot) -> None:
 
 
 def test_project_settings_can_be_restored(qtbot: QtBot) -> None:
-    project = Project("Name", description="Text", terminal=TerminalConfig(40, 10, 5, "cp437"))
+    project = Project("Name", terminal=TerminalConfig(40, 10, 5, "cp437"))
     project.line_ending, project.local_echo = "LF", True
     project.snapshots = SnapshotConfig(False, 5, "END")
-    project.tcp = TcpConfig("ecu", 7, 1, True, 1)
+    project.tcp = TcpConfig("ecu", 7, 1, True)
     dialog = ProjectDialog(project)
     qtbot.addWidget(dialog)
     dialog.defaults_button.click()
     dialog.apply_to(project)
-    default = Project("Name", description="Text")
-    assert (project.name, project.description) == ("Name", "Text")
+    default = Project("Name")
+    assert project.name == "Name"
     assert (project.line_ending, project.local_echo) == ("CR", False)
     assert (project.terminal, project.snapshots) == (default.terminal, default.snapshots)
     assert project.tcp == TcpConfig("ecu", 7), "host and port are in the connection dialog"
 
 
-def test_times_of_commands_are_a_setting(window: MainWindow) -> None:
+def test_clearing_the_history_asks_first(window: MainWindow, monkeypatch: pytest.MonkeyPatch) -> None:
     window.command_panel.accepted("version")
-    strip = window.command_panel.strip
-    assert window._time_actions["hover"].isChecked()
-    window._time_actions["always"].trigger()
-    assert strip._times.isVisibleTo(strip)
-    assert Settings().appearance.times == "always"
-    assert Settings().appearance.position == "hover"
-    window._time_actions["off"].trigger()
-    assert not strip._times.isVisibleTo(strip)
+    history = window.command_panel.input.history
+    monkeypatch.setattr(window, "ask", lambda text: False)
+    window.command_panel.strip.clear_requested.emit(False)
+    assert history.commands == ["version"]
+    monkeypatch.setattr(window, "ask", lambda text: "1 commands" in text)
+    window.command_panel.strip.clear_requested.emit(False)
+    assert history.commands == []
+    assert History(history._path).commands == [], "also in the file"

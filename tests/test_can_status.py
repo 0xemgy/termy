@@ -78,7 +78,7 @@ def test_without_the_adapter_nothing_is_opened(qtbot: QtBot, monkeypatch: pytest
     w = Window(qtbot, monkeypatch, [])
     w.window.project.can = CanConfig(channel="PCAN_USBBUS1", device_id=1)
     w.window.connect_action.trigger()
-    assert "was not found" in w.window.command_panel.feedback.text()
+    assert "was not found" in "\n".join(w.window.command_panel.strip.notes)
     assert w.devices == []
 
 
@@ -129,7 +129,7 @@ def test_a_project_with_a_net_explains_the_missing_package(
     assert w.window.project.can.net == "Bench", "kept"
     monkeypatch.setattr(w.channel, "_open_net", nets.open_net)
     w.window.connect_action.trigger()
-    qtbot.waitUntil(lambda: "--pcan-nets" in w.window.command_panel.feedback.text())
+    qtbot.waitUntil(lambda: "--pcan-nets" in "\n".join(w.window.command_panel.strip.notes))
 
 
 def test_a_wrong_folder_is_explained(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -224,7 +224,7 @@ def test_frames_failing_on_a_net_are_discarded(qtbot: QtBot, monkeypatch: pytest
     qtbot.waitUntil(lambda: len(w.devices) == 2)
     assert w.nets == ["Bench", "Bench"]
     assert device.closed
-    qtbot.waitUntil(lambda: "another program uses this net" in w.window.command_panel.feedback.text())
+    qtbot.waitUntil(lambda: "another program uses this net" in "\n".join(w.window.command_panel.strip.notes))
 
 
 def test_bus_off_is_shown_and_reset_by_the_user(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -233,12 +233,12 @@ def test_bus_off_is_shown_and_reset_by_the_user(qtbot: QtBot, monkeypatch: pytes
     assert w.opened == ("PCAN_USBBUS1", 250_000, 1)
     device.incoming.put(frame(b"12345678"))
     qtbot.waitUntil(lambda: "RX all 1" in w.panel.counters.text())
-    feedback = w.window.command_panel.feedback
-    assert not feedback.isVisible()
+    strip = w.window.command_panel.strip
+    assert strip.notes == []
 
     device.code = 0x10
-    qtbot.waitUntil(feedback.isVisible)
-    assert "press Reset bus" in feedback.text()
+    qtbot.waitUntil(lambda: len(strip.notes) == 1)
+    assert "press Reset bus" in strip.notes[0]
     assert "Bus off" in w.panel.state_label.text()
     assert "hover to reset" in w.panel.state_label.text()
     assert len(w.devices) == 1
@@ -277,9 +277,9 @@ def test_disconnect_and_connect_again(qtbot: QtBot, monkeypatch: pytest.MonkeyPa
 def test_lost_adapter_is_reported(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
     w = Window(qtbot, monkeypatch, [ADAPTER])
     w.connect().code = 0x1400
-    feedback = w.window.command_panel.feedback
-    qtbot.waitUntil(feedback.isVisible)
-    assert "adapter is gone" in feedback.text()
+    strip = w.window.command_panel.strip
+    qtbot.waitUntil(lambda: len(strip.notes) == 1)
+    assert "adapter is gone" in strip.notes[0]
     qtbot.waitUntil(w.window.connect_action.isEnabled)
 
 
@@ -315,7 +315,7 @@ def test_failure_to_open_is_explained(qtbot: QtBot, monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(w.channel, "_open_device", fail)
     w.window.connect_action.trigger()
-    qtbot.waitUntil(lambda: "no such channel" in w.window.command_panel.feedback.text())
+    qtbot.waitUntil(lambda: "no such channel" in "\n".join(w.window.command_panel.strip.notes))
     qtbot.waitUntil(w.window.connect_action.isEnabled)
 
 
@@ -347,7 +347,7 @@ def test_bus_off_keeps_the_command(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
     line.setText("motor start")
     qtbot.keyClick(line, Qt.Key.Key_Return)
     assert line.text() == "motor start"
-    assert "Nothing was sent: bus off" in w.window.command_panel.feedback.text()
+    assert "Nothing was sent: bus off" in "\n".join(w.window.command_panel.strip.notes)
 
 
 @pytest.mark.parametrize(
@@ -472,6 +472,34 @@ def test_the_bus_replaces_the_hints(qtbot: QtBot, monkeypatch: pytest.MonkeyPatc
     qtbot.waitUntil(lambda: not w.window._hint.isVisible())
     w.window.disconnect_action.trigger()
     qtbot.waitUntil(w.window._hint.isVisible)
+
+
+def test_pausing_and_snapshots_do_not_resize_the_window(
+    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also with the bus and a recording in the status bar (user, 2026-12-12)."""
+    w = Window(qtbot, monkeypatch, [ADAPTER])
+    window = w.window
+    w.connect()
+    window.start_recording()
+    qtbot.wait(50)
+
+    def layout() -> list[object]:
+        qtbot.wait(50)
+        return [window.size(), window.terminal.geometry(), window.statusBar().height()]
+
+    before = layout()
+    window.toggle_pause_display()
+    assert layout() == before
+    assert window.banner.isVisible()
+    assert window.banner_button.width() >= window.banner_button.minimumSizeHint().width()
+    window.toggle_pause_display()
+    window.take_snapshot()
+    window.show_snapshot(window.snapshots.store.snapshots[0])
+    assert layout() == before
+    window.go_live()
+    assert layout() == before
+    window.stop_recording()
 
 
 # ---------------------------------------------------------------------- identifiers

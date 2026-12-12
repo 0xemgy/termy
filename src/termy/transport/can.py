@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-import can
+from typing import TYPE_CHECKING
+
 from PySide6.QtCore import QObject
 
 from termy.can.stream import CanStreamCodec
 from termy.core.project import CanConfig
 from termy.transport.base import CanFrame, RxChunk, State, Transport
 from termy.transport.pcan import PcanChannel
+
+if TYPE_CHECKING:
+    import can
 
 
 class CanTransport(Transport):
@@ -62,7 +66,7 @@ class CanTransport(Transport):
             self.received.emit(RxChunk(b"".join(d for _, d in parts), frames=meta))
 
     def _on_discarded(self) -> None:
-        rest = "What was still waiting was discarded."
+        rest = "The rest was discarded."
         if self.config.net:
             rest += " If another program uses this net, the command can still be sent when a device appears."
-        self.error.emit(f"No device acknowledged the last command. It was probably not received. {rest}")
+        self.error.emit(f"Not acknowledged, probably not received. {rest}")

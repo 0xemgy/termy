@@ -1,22 +1,24 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QContextMenuEvent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QContextMenuEvent, QMouseEvent, QWheelEvent
+from PySide6.QtWidgets import QApplication, QMenu
 from pytestqt.qtbot import QtBot
 
 from termy.core.commands import Catalog, Command
 from termy.core.history import Entry, History
+from termy.ui import command_panel
 from termy.ui.command_panel import CLICK_HELP, CommandPanel, HistoryStrip
 
 Key = Qt.Key
 CTRL = Qt.KeyboardModifier.ControlModifier
 CATALOG = Catalog(
     [
-        Command("motor start", "start", "Start the motor"),
+        Command("motor start", "start"),
         Command("get status", "status"),
         Command("motor stop", "stop"),
         Command("version"),
@@ -100,7 +102,7 @@ def test_unfilled_placeholder_is_not_sent_and_selected(rig: Rig) -> None:
     rig.type("digital_in set <name> 1")
     rig.press(Key.Key_Return)
     assert rig.sent == []
-    assert "<name>" in rig.panel.feedback.text()
+    assert "<name>" in rig.panel.strip.notes[-1]
     assert rig.input.selectedText() == "<name>"
 
 
@@ -344,11 +346,64 @@ def test_history_can_be_selected_and_copied(rig: Rig) -> None:
     assert rig.from_history == [], "and sends nothing"  # Ctrl+C is Qt's own copy of the selection
 
 
-def test_there_is_no_context_menu(rig: Rig) -> None:
-    event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, line_center(rig.panel.strip, 1))
-    rig.panel.strip.contextMenuEvent(event)
-    assert event.isAccepted()
-    assert QApplication.activePopupWidget() is None
+def test_the_menu_is_beside_the_commands(rig: Rig) -> None:
+    """On a command, the right click puts it into the input (user, 2026-12-12)."""
+    strip = rig.panel.strip
+
+    def right_click(point: QPoint) -> QMenu | None:
+        strip.contextMenuEvent(
+            QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, strip.mapToGlobal(point))
+        )
+        popup = QApplication.activePopupWidget()
+        return popup if isinstance(popup, QMenu) else None
+
+    on_command = line_center(strip, 1)
+    assert right_click(on_command) is None
+    menu = right_click(QPoint(strip.viewport().width() - 5, on_command.y()))
+    assert menu is not None
+    asked: list[bool] = []
+    strip.clear_requested.connect(asked.append)
+    action, scripts = menu.actions()
+    assert not scripts.isEnabled(), "there are none"
+    assert action.isEnabled() and "Clear" in action.text()
+    action.trigger()
+    menu.close()
+    assert asked == [False]
+    rig.panel.show_error("lost")
+    rig.panel.clear_history()
+    assert strip.shown == [] and rig.history.commands == []
+    assert not strip.menu().actions()[0].isEnabled()
+
+
+def test_only_the_text_of_a_command_is_clicked_and_highlighted(rig: Rig) -> None:
+    strip = rig.panel.strip
+    on_text = line_center(strip, 2)
+    beside = QPoint(strip.viewport().width() - 5, on_text.y())
+
+    def move(point: QPoint) -> None:
+        """Not the real pointer: the user may be moving it."""
+        none = Qt.MouseButton.NoButton
+        where = QPointF(point)
+        strip.mouseMoveEvent(
+            QMouseEvent(QEvent.Type.MouseMove, where, where, none, none, Qt.KeyboardModifier.NoModifier)
+        )
+
+    move(on_text)
+    [mark] = strip.extraSelections()
+    assert mark.cursor.selectedText() == "three"  # type: ignore[attr-defined]
+    move(beside)
+    assert not strip.extraSelections()
+    rig.qtbot.mouseClick(strip.viewport(), Qt.MouseButton.LeftButton, pos=beside)
+    assert rig.from_history == []
+
+
+def test_the_highlight_follows_what_a_click_would_send(rig: Rig) -> None:
+    """After a new command, another one is under the mouse, although that didn't move."""
+    strip = rig.panel.strip
+    strip._mouse = line_center(strip, 3)
+    rig.panel.remember("five")
+    [mark] = strip.extraSelections()
+    assert mark.cursor.selectedText() == strip.entry_at(strip._mouse) == "five"  # type: ignore[attr-defined]
 
 
 def test_a_repeated_command_is_shown_each_time(rig: Rig) -> None:
@@ -358,21 +413,23 @@ def test_a_repeated_command_is_shown_each_time(rig: Rig) -> None:
     assert rig.panel.strip.shown == ["one", "two", "three", "four", "version", "version"]
 
 
-def test_times_under_the_mouse_always_or_never(rig: Rig) -> None:
+def test_times_are_right_of_the_commands(rig: Rig) -> None:
     strip = rig.panel.strip
     sent = datetime(2026, 12, 1, 14, 3, 11).astimezone()
     today = datetime.now().astimezone().replace(hour=0, minute=0, second=5)
-    strip.show_entries([Entry("unknown"), Entry("same", sent), Entry("same", today)])
+    strip.show_entries([Entry("unknown"), Entry("same", sent), Entry("same", today, "Warm-up")])
     tips = [strip.tip_at(line_center(strip, row)) for row in range(3)]
     assert tips == [
         CLICK_HELP,
         f"Sent 2026-12-01 14:03:11\n{CLICK_HELP}",
-        f"Sent {today:%Y-%m-%d} 00:00:05\n{CLICK_HELP}",
+        f"Sent {today:%Y-%m-%d} 00:00:05 by the script Warm-up\n{CLICK_HELP}",
     ]
-    assert not strip._times.isVisible()
-    strip.set_times("always")
+    marks = [strip.mark_tip_at(area.center()) for area, _ in strip.time_rows()]
+    assert marks == ["", "", "► Sent by the script Warm-up"]
+    assert strip.menu().actions()[1].isEnabled()
     assert strip._times.isVisible()
-    assert [text for _, text in strip.time_rows()] == ["", "2026-12-01", "00:00:05"]
+    assert strip._times.geometry().left() > strip.viewport().geometry().right()
+    assert [text for _, text in strip.time_rows()] == ["", "12-01 14:03:11", "► 00:00:05"]
     assert [area.center().y() for area, _ in strip.time_rows()] == pytest.approx(
         [line_center(strip, row).y() for row in range(3)], abs=3
     )
@@ -380,9 +437,84 @@ def test_times_under_the_mouse_always_or_never(rig: Rig) -> None:
     assert strip.textCursor().selectedText() == "unknown\u2029same\u2029same", "times are not copied"
     click(rig, 1)
     assert rig.from_history == ["same"]
-    strip.set_times("off")
-    assert not strip._times.isVisible()
-    assert strip.tip_at(line_center(strip, 1)) == CLICK_HELP
+
+
+def test_commands_get_their_date_after_midnight(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    strip = rig.panel.strip
+    now = datetime.now().astimezone()
+    strip.show_entries([Entry("late", now)])
+    width = strip._times.width()
+    tomorrow = now.date() + timedelta(days=1)
+    monkeypatch.setattr(command_panel, "date", SimpleNamespace(today=lambda: tomorrow))
+    [(area, text)] = strip.time_rows()
+    assert text == f"{now:%m-%d %H:%M:%S}"
+    assert strip.fontMetrics().horizontalAdvance("► " + text) <= area.width() < width
+
+
+def test_errors_are_rows_below_the_last_command(rig: Rig) -> None:
+    """User, 2026-12-12 (D30): as in a shell, and nothing is covered."""
+    strip = rig.panel.strip
+    rig.panel.show_error("Not acknowledged")
+    rig.panel.remember("five")
+    assert strip.shown[-3:] == ["four", "▲ Not acknowledged", "five"]
+    color = strip.document().findBlockByNumber(4).begin().fragment().charFormat().foreground().color()
+    assert color == command_panel._NOTE_COLOR
+    assert rig.history.commands[-2:] == ["four", "five"], "not part of the history"
+    assert [bool(text) for _, text in strip.time_rows()][-3:] == [True, False, True], "it has no time"
+    heights = {area.height() for area, _ in strip.time_rows()}
+    assert len(heights) == 1, "the symbol doesn't make the row higher"
+    click(rig, 4)
+    click(rig, 4, Qt.MouseButton.RightButton)
+    assert rig.from_history == [] and rig.panel.input.text() == "", "an error can't be sent"
+    assert strip.tip_at(line_center(strip, 4)) == ""
+
+
+def test_a_repeated_error_is_shown_once_and_a_long_one_wraps(rig: Rig) -> None:
+    strip = rig.panel.strip
+    rig.panel.resize(700, rig.panel.height())
+    for _ in range(3):
+        rig.panel.show_error("lost")
+    assert strip.shown[-2:] == ["four", "▲ lost"]
+    long = "word " * 60 + "end"
+    rig.panel.show_error(long)
+    rows = strip.shown[strip.shown.index("▲ lost") + 1 :]
+    assert len(rows) > 1 and " ".join(" ".join(rows).split()) == f"▲ {long}"
+    assert strip.horizontalScrollBar().maximum() == 0, "all of it can be read"
+    rig.panel.set_project(lambda: CATALOG, rig.history)
+    assert strip.notes == [], "about another project"
+
+
+def test_an_error_does_not_interrupt_reading_older_commands(rig: Rig) -> None:
+    for i in range(20):
+        rig.panel.remember(f"command {i}")
+    bar = rig.panel.strip.verticalScrollBar()
+    bar.setValue(3)
+    rig.panel.show_error("lost")
+    assert bar.value() == 3
+
+
+def test_the_column_of_the_times_belongs_to_the_history(rig: Rig) -> None:
+    """Scrolling and the menu work there as well (user, 2026-12-12)."""
+    for i in range(20):
+        rig.panel.remember(f"command {i}")
+    strip = rig.panel.strip
+    times, bar = strip._times, strip.verticalScrollBar()
+    bar_left = bar.mapTo(strip, QPoint(0, 0)).x()
+    assert bar.isVisible() and times.geometry().right() < bar_left, "the bar is not covered"
+    middle = times.rect().center()
+    where = QPointF(times.mapToGlobal(middle))
+    none, plain = Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier
+    phase = Qt.ScrollPhase.NoScrollPhase
+    for widget in (strip.viewport(), times):
+        bar.setValue(bar.maximum())
+        event = QWheelEvent(QPointF(middle), where, QPoint(), QPoint(0, 120), none, plain, phase, False)
+        QApplication.sendEvent(widget, event)
+        assert bar.value() < bar.maximum()
+    reason = QContextMenuEvent.Reason.Mouse
+    QApplication.sendEvent(times, QContextMenuEvent(reason, middle, where.toPoint()))
+    menu = QApplication.activePopupWidget()
+    assert isinstance(menu, QMenu)
+    menu.close()
 
 
 def test_the_history_can_not_be_edited(rig: Rig) -> None:

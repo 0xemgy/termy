@@ -29,19 +29,26 @@ uv run python tools/demo_device.py --can PCAN_USBBUS2
 ```
 uv run --group exe pyinstaller --noconfirm tools/termy.spec
 ```
-This builds the folder `dist/termy` with `termy.exe` (about 110 MB). Copy the whole folder to a PC; Python is not needed
-there, for CAN the PEAK driver is. If you pass it on as a zip, unpack it first: started from inside the zip, Windows
-unpacks every file at each start, which is slow. Without a console, messages go to `termy.log` in `TERMY_HOME`. The
+This builds the folder `dist/termy` with `termy.exe` (about 110 MB). With [Inno Setup](https://jrsoftware.org/isinfo.php) 7,
+make an installer of it, `dist/termy-<version>-setup.exe`:
+```
+& "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe" tools\termy.iss
+```
+It installs termy for the current user, without administrator rights, with an entry in the start menu and, if selected, a
+desktop icon and `.termy` files opening with termy. Running a newer one updates termy. Uninstalling keeps settings and
+projects. It is not signed, so Windows may warn. The folder also works without installing: copy all of it.
+
+Python is not needed on the other PC, for CAN the PEAK driver is. Without a console, messages go to `termy.log` in `TERMY_HOME`. The
 licences of the included libraries are in `_internal`.
 
 ## Projects
 A project file (`.termy`, JSON) holds one connection (TCP or CAN), line ending, local echo, terminal settings, the command
 catalog and the scripts. For a second device, make a second project with **Save Project As**.
-- **File** menu: new, open, recent projects, save, save as, project settings. Application settings (font, colours also
-  around the terminal, cursor, number of history rows) are in **View > Settings**. Both have **Restore Defaults**. Host,
+- **File** menu: new, open, recent projects, save, save as, project settings. Application settings (font, colours, number of
+  history rows, connecting at the start) are in **View > Settings**. Both have **Restore Defaults**. Host,
   port, net, channel and identifiers are in **Connection > Settings**.
-- termy saves changes by itself. Without an argument it opens the last project. It connects by itself at the start if that
-  is set in **View > Settings**.
+- termy saves changes by itself. Without an argument it opens the last project. It connects by itself at the start if the
+  project has a connection; **View > Settings** can switch that off.
 - Switching asks before it ends a connection, and clears the terminal.
 
 The format is described in `docs/architecture.md` §8. Projects contain no absolute paths and can be copied to another PC.
@@ -49,14 +56,15 @@ Settings and the command history are in `TERMY_HOME` (default `%LOCALAPPDATA%\te
 includes passwords.
 
 ## Commands
-- **Configuration > Commands** edits the catalog of the project. The command alone is enough. A command can be disabled: it
-  stays in the catalog but is greyed out and not offered. Import adds commands that are not there yet.
-- The commands are buttons at the bottom of the window, in the order of the catalog, with their shortcut, e.g. `start (F1)`.
+- **Configuration > Commands** edits the catalog of the project. The command alone is enough. Import adds commands that are
+  not there yet. Rows can be dragged with the mouse. Ctrl+X, Ctrl+C, Ctrl+V, Del, Ctrl+D (duplicate), Alt+Up, Alt+Down,
+  Ctrl+Z and Ctrl+Y work as well, also from the context menu. Pasted lines of text become commands; an alias can be before a
+  tab.
+- The commands are buttons at the bottom of the window, in the order of the catalog, with their key, e.g. `start (F1)`.
   **A left click sends a command, a right click puts it into the input**; with placeholders, it is always put into the
   input. Without commands there are no buttons.
-- A **shortcut** is one of F1 to F12. It sends its command at once or puts it into the input, as set for the command in
-  the command manager; without that, as set in **View > Settings**. termy itself uses only Ctrl+F3 (connect) and
-  Ctrl+F4 (disconnect).
+- **F1 to F12** belong to the first twelve commands. A key sends its command at once; without the check mark **F key sends**
+  in the command manager, it puts the command into the input. termy itself uses only Ctrl+F3 (connect) and Ctrl+F4 (disconnect).
 
 ## Scripts
 A script sends several commands one after the other, with a wait after each.
@@ -67,7 +75,7 @@ A script sends several commands one after the other, with a wait after each.
   **Stop Script** button. You can send other commands meanwhile.
 - A placeholder without a value is reported before anything is sent. Any error ends the script: a command that could not be
   sent or was not acknowledged, bus off, a lost connection. termy doesn't wait for the answers of the device.
-- Commands of a script are not added to the history.
+- Commands of a script are added to the history, marked with ►.
 
 ## Command line
 - **Alias:** `start` sends `motor start`. It only counts as the whole line, or with exactly as many words behind it
@@ -75,7 +83,12 @@ A script sends several commands one after the other, with a wait after each.
 - **Placeholders** such as `<name>` have to be filled in before a line is sent. Ctrl+Enter sends any line as typed.
 - **History:** the rows above the input show the commands sent, newest at the bottom; scroll for older ones. As with the
   buttons, a left click sends, a right click puts the command into the input. Drag to select text and copy it with
-  Ctrl+C. **View > Command Times** shows when a command was sent: under the mouse (default), always, or not at all.
+  Ctrl+C. The command under the mouse is highlighted. Beside the commands, a right click offers **Clear History**, for all or
+  only for those of scripts.
+  On the right is when a command was sent, with the date if it was not today; ► marks commands that a script sent.
+- Errors are red rows in the history, below the command they are about. They are not stored and can't be sent.
+- The window is as large as its content: columns, rows, font, rows of the history and command buttons. If that doesn't fit on
+  the screen, it can be resized.
 - **Completion:** the first word is completed to a whole command from the catalog and the history. After it, each word
   is completed from what you sent before after the same words, e.g. `dio set l` offers `led1`. Enter takes the
   suggestion; a second Enter sends.
@@ -89,7 +102,7 @@ A script sends several commands one after the other, with a wait after each.
 | Ctrl+R | Search the history |
 | Ctrl+D | Add the line, or the last command, to the catalog |
 
-**Help > Keyboard Shortcuts** lists all of them, with the shortcuts of the project's commands.
+**Help > Keyboard Shortcuts** lists all of them, with the keys of the project's commands.
 
 ## Terminal
 - Enter host and port in **Connection > Settings**, tab TCP/IP, and press **Connect** there. Afterwards **Connection >
@@ -98,9 +111,9 @@ A script sends several commands one after the other, with a wait after each.
 - Select with the mouse: drag, double-click (word), triple-click (line), Shift+click (extend). A selection stays while
   the device updates the screen, and copies what is there at that moment.
 - **Copy as HTML** (**Edit** menu or context menu) keeps colours and styles. The status bar shows how many characters
-  are selected, and the size of the terminal.
+  are selected, the row and column under the mouse, and the size of the terminal; a click on the size changes it.
 - **View > Pause Display** (Pause key) freezes what you see, to read or select it. The device's output keeps arriving and
-  is recorded; you see it after resuming. A coloured frame and a banner show the pause.
+  is recorded; you see it after resuming. The status bar shows the pause, with a button to resume.
 - The supported VT100 sequences are listed in `docs/architecture.md` §6.
 
 | Key | Function |
@@ -110,17 +123,15 @@ A script sends several commands one after the other, with a wait after each.
 | Ctrl+C, Ctrl+A | Copy the selection, select the screen (in the terminal) |
 | Pause | Pause and resume the display |
 
-**View** menu: show or hide the cursor; show row and column under the mouse, always (the last
-ones when the mouse is elsewhere), or not at all.
+**View > Show Cursor** shows or hides the cursor.
 
 ## Snapshots
-- **Tools > Take Snapshot** (or **Take** in the snapshot sidebar) keeps the screen as you see it, with its colours, and
-  copies it to the clipboard as text and HTML. No recording is needed; during one, the snapshot is recorded too.
-- **View > Snapshot Sidebar** (Ctrl+B) lists the project's snapshots, newest first, with a search. Click one to see it full size in
-  the terminal; Esc or **Back to Live** returns. Selected snapshots can be copied as text or HTML, saved as `.txt` or
-  `.html`, and deleted. They are kept in `TERMY_HOME\snapshots` until you delete them.
-- Snapshots that a recording takes by itself are listed too (filter **Automatic**), unless **File > Project Settings**
-  switches that off.
+- **Snapshots > Take Snapshot** keeps the screen as you see it, with its colours, and copies it to the clipboard as text
+  and HTML. No recording is needed; during one, the snapshot is recorded too.
+- The **Snapshots** menu lists the project's snapshots, newest first. Click one to see it full size in the terminal; Esc or
+  **Back to Live** returns. The one that is shown can be copied, saved as `.txt` or `.html`, and deleted. They are kept in
+  `TERMY_HOME\snapshots` until you delete them.
+- Snapshots that a recording takes by itself are in the submenu **From Recordings**.
 
 ## Recording and playback
 - **Tools** menu: start, pause, stop, save as, open a recording. Everything that is received and sent goes to a
@@ -165,8 +176,7 @@ unplug the adapter and plug it in again.
 
 ## If the screen looks wrong
 - **Tools > Unsupported Sequences** lists what the device sent and termy ignored. The list can be copied.
-- **Origin mode** is off by default, because devices set it and still address the whole screen. If a device really uses
-  it (rows inside a scroll region appear at the top), switch it on in **File > Project Settings**.
+- Origin mode (DECOM) is not supported: devices set it and still address the whole screen.
 - A recording (**Tools > Start Recording**) shows exactly what the device sent.
 
 ## Known limitations

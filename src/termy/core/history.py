@@ -20,6 +20,7 @@ LIMIT = 1000
 class Entry:
     command: str
     time: datetime | None = None  # local; None in histories of older versions
+    script: str = ""  # name of the script that sent it
 
 
 class History:
@@ -30,11 +31,18 @@ class History:
         self._position = len(self.entries)  # the end: the unfinished input
         self._unfinished = ""
 
-    def add(self, command: str) -> None:
+    def add(self, command: str, script: str = "", save: bool = True) -> None:
+        """`save` False: the caller calls `save` later, for many commands at once."""
         if command.strip():
-            self.entries.append(Entry(command, datetime.now().astimezone()))
+            self.entries.append(Entry(command, datetime.now().astimezone(), script))
             del self.entries[:-LIMIT]
-            self._save()
+            if save:
+                self.save()
+        self.leave()
+
+    def clear(self, scripts_only: bool = False) -> None:
+        self.entries[:] = [e for e in self.entries if scripts_only and not e.script]
+        self.save()
         self.leave()
 
     @property
@@ -91,7 +99,7 @@ class History:
         items = [_entry(item) for item in data] if isinstance(data, list) else []
         return [e for e in items if e is not None][-LIMIT:]
 
-    def _save(self) -> None:
+    def save(self) -> None:
         if self._path is None:
             return
         try:
@@ -108,7 +116,7 @@ def _entry(item: Any) -> Entry | None:
     if not isinstance(item, dict) or not isinstance(item.get("command"), str):
         return None
     try:
-        return Entry(item["command"], datetime.fromisoformat(item["time"]))
+        return Entry(item["command"], datetime.fromisoformat(item["time"]), str(item.get("script", "")))
     except (KeyError, TypeError, ValueError):
         return Entry(item["command"])
 
@@ -116,4 +124,5 @@ def _entry(item: Any) -> Entry | None:
 def _data(entry: Entry) -> str | dict[str, str]:
     if entry.time is None:
         return entry.command
-    return {"time": entry.time.isoformat(timespec="seconds"), "command": entry.command}
+    data = {"time": entry.time.isoformat(timespec="seconds"), "command": entry.command}
+    return data | {"script": entry.script} if entry.script else data

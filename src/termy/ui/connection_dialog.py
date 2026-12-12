@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 from termy.core.project import CanConfig, Project, TcpConfig
 from termy.transport import nets
 from termy.transport.nets import OPTION, NetInfo, list_nets
-from termy.transport.pcan import BITRATES, ChannelInfo, list_channels
+from termy.transport.pcan import ChannelInfo, bitrates, list_channels
 from termy.ui.identifier_box import IdentifierBox
 
 TCP, CAN = "tcp", "can"  # as in the project file
@@ -133,7 +133,7 @@ class ConnectionDialog(QDialog):
         )
         self.channels = QComboBox()
         self.bitrates = QComboBox()
-        for bitrate in BITRATES:
+        for bitrate in bitrates():
             self.bitrates.addItem(_rate(bitrate), bitrate)
         self.refresh_button = QPushButton("Search Again")
         self.refresh_button.setToolTip("Search for nets and adapters again")

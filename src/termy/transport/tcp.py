@@ -11,6 +11,7 @@ from termy.transport.base import RxChunk, State, Transport
 RECONNECT_MS = 2000
 # Bytes per event-loop turn. Receivers work synchronously, so this limits how long the window is blocked.
 CHUNK = 4096
+RX_BUFFER = 65536  # bytes
 
 
 class TcpTransport(Transport):
@@ -22,7 +23,7 @@ class TcpTransport(Transport):
         self._wanted = False  # between open() and close()
         self._read_pending = False
         self._socket = QTcpSocket(self)
-        self._socket.setReadBufferSize(config.rx_buffer)
+        self._socket.setReadBufferSize(RX_BUFFER)
         self._socket.connected.connect(self._on_connected)
         self._socket.disconnected.connect(self._on_disconnected)
         self._socket.errorOccurred.connect(self._on_error)

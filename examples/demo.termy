@@ -3,7 +3,6 @@
   "version": 3,
   "id": "5f0a6c1e-2c57-4b0c-9a0e-7a2f0c3b9d10",
   "name": "Demo",
-  "description": "Matches tools/demo_device.py",
   "terminal": {
     "cols": 80,
     "rows": 23,
@@ -15,8 +14,7 @@
     "host": "127.0.0.1",
     "port": 2323,
     "timeout_ms": 5000,
-    "auto_reconnect": false,
-    "rx_buffer": 65536
+    "auto_reconnect": false
   },
   "can": {
     "channel": "",
@@ -30,38 +28,27 @@
   "commands": [
     {
       "command": "motor start",
-      "alias": "start",
-      "description": "Start the motor",
-      "category": "Motor"
+      "alias": "start"
     },
     {
       "command": "motor stop",
-      "alias": "stop",
-      "description": "Stop the motor",
-      "category": "Motor"
+      "alias": "stop"
     },
     {
-      "command": "status",
-      "description": "Show motor and inputs",
-      "category": "System"
+      "command": "status"
     },
     {
-      "command": "version",
-      "description": "Show firmware version",
-      "category": "System"
+      "command": "version"
     },
     {
       "command": "digital_in set <name> <value>",
-      "alias": "di",
-      "description": "Override an input"
+      "alias": "di"
     },
     {
-      "command": "page main",
-      "category": "Pages"
+      "command": "page main"
     },
     {
-      "command": "page log",
-      "category": "Pages"
+      "command": "page log"
     }
   ]
 }

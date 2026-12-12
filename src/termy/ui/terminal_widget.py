@@ -20,15 +20,15 @@ from PySide6.QtGui import (
     QPaintEvent,
     QResizeEvent,
 )
-from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QMenu, QWidget
+from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QMenu, QScrollBar, QWidget
 
 from termy.term.screen import DEFAULT, RGB, Attrs, Line, Screen
 from termy.term.selection import Position, Selection, Unit
 from termy.ui.fonts import monospaced
 
 FRAME_MS = 16
-_MARGIN = QColor("#3b3b3b")  # around the grid
-_OTHER_WIDTH = 320  # pixels for the sidebar and the frame of the window
+_MARGIN = QColor("#3b3b3b")  # around a grid that is smaller than the widget
+_OTHER_WIDTH = 40  # pixels for the frame of the window
 _OTHER_HEIGHT = 320  # pixels for title bar, menus, tool bars, command line and status bar
 _FOREGROUND, _BACKGROUND = QColor("#d4d4d4"), QColor("#1e1e1e")
 _SELECTION_FG, _SELECTION_BG = QColor("#ffffff"), QColor("#264f78")
@@ -62,12 +62,26 @@ def _palette() -> list[QColor]:
 _PALETTE = _palette()
 
 
+class _OverlayBar(QScrollBar):
+    """Lies on the last column, so that it needs no room.
+
+    It is there while older lines are shown, and when the mouse is at the right edge.
+    """
+
+    left = Signal()
+
+    def leaveEvent(self, event: QEvent) -> None:
+        super().leaveEvent(event)
+        self.left.emit()
+
+
 class TerminalWidget(QAbstractScrollArea):
     focus_input = Signal()  # the user wants to type
     cleared = Signal()  # by the user
     resized = Signal(int, int)  # columns and rows, by the user
     hovered = Signal(int, int)  # row and column under the mouse from 1; 0, 0: none
     selection_changed = Signal()  # also while dragging
+    fitted = Signal()  # the room it asks for may have changed
 
     def __init__(self, screen: Screen, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -76,8 +90,7 @@ class TerminalWidget(QAbstractScrollArea):
         self._following = True  # show the newest lines
         self._top = 0  # absolute number of the first shown line
         self._painted_scrolled = screen.scrolled
-        self._fg, self._bg, self._margin = _FOREGROUND, _BACKGROUND, _MARGIN
-        self._cursor_style = "block"
+        self._fg, self._bg = _FOREGROUND, _BACKGROUND
         self._show_cursor = True
         self._clicks = 0
         self._click_position = QPoint()
@@ -89,6 +102,15 @@ class TerminalWidget(QAbstractScrollArea):
         self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
         self.viewport().setMouseTracking(True)
         self.setFrameShape(QAbstractScrollArea.Shape.NoFrame)
+        # Qt's own bar does the work, but is never shown: it would need room beside the grid.
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.overlay = _OverlayBar(Qt.Orientation.Vertical, self)
+        self.overlay.setCursor(Qt.CursorShape.ArrowCursor)
+        self.overlay.hide()
+        self.overlay.valueChanged.connect(self.verticalScrollBar().setValue)
+        self.overlay.sliderReleased.connect(self._show_overlay)
+        self.overlay.left.connect(lambda: self._show_overlay(at_edge=False))
+        self._at_edge = False  # the mouse is where the bar appears
         self.verticalScrollBar().valueChanged.connect(self._on_vertical_scroll)
         self.horizontalScrollBar().valueChanged.connect(lambda: self.viewport().update())
         self.set_font(monospaced(11))
@@ -116,21 +138,18 @@ class TerminalWidget(QAbstractScrollArea):
 
     def _fit(self) -> None:
         """Ask for enough room for all rows and columns, as far as the screen of the PC allows it."""
-        height = self.model.rows * self._cell_height
-        width = self.model.cols * self._cell_width + self.verticalScrollBar().sizeHint().width()
+        wanted = self.sizeHint()
+        width, height = wanted.width(), wanted.height()
         if screen := self.screen():
             available = screen.availableGeometry()
             height = min(height, available.height() - _OTHER_HEIGHT)
             width = min(width, available.width() - _OTHER_WIDTH)
         self.setMinimumSize(max(10 * self._cell_width, width), max(3 * self._cell_height, height))
+        self.complete = (width, height) == (wanted.width(), wanted.height())  # all rows and columns fit
+        self.fitted.emit()
 
-    def set_colors(self, foreground: str, background: str, margin: str) -> None:
-        self._fg, self._bg, self._margin = QColor(foreground), QColor(background), QColor(margin)
-        self.viewport().update()
-
-    def set_cursor_style(self, style: str) -> None:
-        """block, underline or bar"""
-        self._cursor_style = style
+    def set_colors(self, foreground: str, background: str) -> None:
+        self._fg, self._bg = QColor(foreground), QColor(background)
         self.viewport().update()
 
     def set_cursor_shown(self, shown: bool) -> None:
@@ -210,8 +229,7 @@ class TerminalWidget(QAbstractScrollArea):
         self.selection_changed.emit()
 
     def sizeHint(self) -> QSize:
-        bar = self.verticalScrollBar().sizeHint().width()
-        return QSize(self.model.cols * self._cell_width + bar, self.model.rows * self._cell_height)
+        return QSize(self.model.cols * self._cell_width, self.model.rows * self._cell_height)
 
     # ------------------------------------------------------------------ scrolling
 
@@ -234,10 +252,26 @@ class TerminalWidget(QAbstractScrollArea):
         fitting = self.viewport().width() // self._cell_width
         self.horizontalScrollBar().setRange(0, max(0, s.cols - fitting))
         self.horizontalScrollBar().setPageStep(max(1, fitting))
+        self._show_overlay()
+
+    def _show_overlay(self, at_edge: bool | None = None) -> None:
+        if at_edge is not None:
+            self._at_edge = at_edge
+        bar, overlay = self.verticalScrollBar(), self.overlay
+        overlay.blockSignals(True)
+        overlay.setRange(bar.minimum(), bar.maximum())
+        overlay.setPageStep(bar.pageStep())
+        overlay.setValue(bar.value())
+        overlay.blockSignals(False)
+        wanted = not self._following or self._at_edge or overlay.underMouse() or overlay.isSliderDown()
+        overlay.setVisible(bar.maximum() > 0 and wanted)
+        width, area = overlay.sizeHint().width(), self.viewport().geometry()
+        overlay.setGeometry(area.right() + 1 - width, area.top(), width, area.height())
 
     def _on_vertical_scroll(self, value: int) -> None:
         self._following = value == self.verticalScrollBar().maximum()
         self._top = self.model.first_line + value
+        self._show_overlay()
         self.viewport().update()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
@@ -277,7 +311,7 @@ class TerminalWidget(QAbstractScrollArea):
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self.viewport())
         region = event.region()
-        painter.fillRect(event.rect(), self._margin)  # around the grid, so that its size can be seen
+        painter.fillRect(event.rect(), _MARGIN)  # around the grid, so that its size can be seen
         s = self.model
         for number in range(self._top, self._top + self._shown_rows):
             if s.first_line <= number < s.end_line and region.intersects(self._row_rect(number)):
@@ -291,7 +325,6 @@ class TerminalWidget(QAbstractScrollArea):
         selected = self.selection.columns(number) or (0, 0)
         here = s.cursor_visible and number == s.scrolled + s.y and self._show_cursor
         cursor = s.x if here else -1
-        block = self._cursor_style == "block"
         count = min(len(line.chars), s.cols)
         start = 0
         while start < count:
@@ -309,17 +342,9 @@ class TerminalWidget(QAbstractScrollArea):
             fg, bg = self._colors(attrs)
             if marked:
                 fg, bg = _SELECTION_FG, _SELECTION_BG
-            if start == cursor and block:
+            if start == cursor:
                 fg, bg = bg, fg
             self._paint_run(painter, y, start, "".join(line.chars[start:end]), attrs, fg, bg)
-            if start == cursor and not block:
-                x, line_width = self._x(start), 2
-                if self._cursor_style == "bar":
-                    painter.fillRect(x, y, line_width, self._cell_height, self._fg)
-                else:
-                    painter.fillRect(
-                        x, y + self._cell_height - line_width, self._cell_width, line_width, self._fg
-                    )
             start = end
 
     def _paint_run(
@@ -374,6 +399,8 @@ class TerminalWidget(QAbstractScrollArea):
     def viewportEvent(self, event: QEvent) -> bool:
         if event.type() == QEvent.Type.Leave:
             self.hovered.emit(0, 0)
+            # Later: only then it is known whether the mouse went to the bar.
+            QTimer.singleShot(0, self, lambda: self._show_overlay(at_edge=False))
         return super().viewportEvent(event)
 
     def _emit_hovered(self, point: QPoint) -> None:
@@ -385,6 +412,9 @@ class TerminalWidget(QAbstractScrollArea):
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         self._emit_hovered(event.position().toPoint())
+        edge = self.viewport().width() - self.overlay.sizeHint().width()
+        if (at_edge := event.position().x() >= edge and not self._dragging) != self._at_edge:
+            self._show_overlay(at_edge)
         if self._dragging:
             point = event.position().toPoint()
             bar = self.verticalScrollBar()

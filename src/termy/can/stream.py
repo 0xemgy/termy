@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-import can
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import can
 
 MAX_PAYLOAD = 8  # classic CAN
 
@@ -14,6 +17,8 @@ class CanStreamCodec:
 
     def encode(self, data: bytes) -> list[can.Message]:
         """Frames of up to 8 bytes, without padding."""
+        import can  # not at the start of termy, see transport/pcan.py
+
         return [
             can.Message(
                 arbitration_id=self._tx[0],

@@ -13,8 +13,7 @@ from termy.core.files import home
 
 RECENT = 8
 RECENT_IDENTIFIERS = 12
-CURSORS = ("block", "underline", "bar")
-SHOWN = ("off", "hover", "always")  # when row and column, or the times of commands, are shown
+HISTORY_ROWS = (4, 20)  # lowest and highest
 
 
 @dataclass(frozen=True)
@@ -23,14 +22,9 @@ class Appearance:
     font_size: int = 11
     foreground: str = "#d4d4d4"
     background: str = "#1e1e1e"
-    cursor: str = "block"
     show_cursor: int = 1
-    position: str = "hover"
-    times: str = "hover"
     history_rows: int = 4
-    margin: str = "#3b3b3b"  # around the terminal
-    shortcut_sends: int = 0  # a shortcut of a command: 0 loads it into the input, 1 sends it
-    connect_at_start: int = 0
+    connect_at_start: int = 1  # only if the project says to what
 
 
 class Settings:
@@ -49,14 +43,9 @@ class Settings:
             values[name] = text if isinstance(fallback, str) else _int(text, fallback)
         if not 4 <= values["font_size"] <= 72:
             values["font_size"] = default.font_size
-        if not 1 <= values["history_rows"] <= 20:
+        if not HISTORY_ROWS[0] <= values["history_rows"] <= HISTORY_ROWS[1]:
             values["history_rows"] = default.history_rows
-        if values["cursor"] not in CURSORS:
-            values["cursor"] = default.cursor
-        for name in ("position", "times"):
-            if values[name] not in SHOWN:
-                values[name] = getattr(default, name)
-        for name in ("foreground", "background", "margin"):
+        for name in ("foreground", "background"):
             if not QColor(values[name]).isValid():
                 values[name] = getattr(default, name)
         return Appearance(**values)
@@ -105,16 +94,6 @@ class Settings:
     def save_window(self, geometry: QByteArray, state: QByteArray) -> None:
         self._ini.setValue("window/geometry", geometry)
         self._ini.setValue("window/state", state)
-
-    def sidebar(self, name: str) -> tuple[bool, int]:
-        """Minimized, and the width to restore it to."""
-        minimized = str(self._ini.value(f"window/{name}_minimized", "0")) in ("1", "true")
-        width = _int(str(self._ini.value(f"window/{name}_width", 280)), 280)
-        return minimized, max(100, min(width, 2000))
-
-    def save_sidebar(self, name: str, minimized: bool, width: int) -> None:
-        self._ini.setValue(f"window/{name}_minimized", int(minimized))
-        self._ini.setValue(f"window/{name}_width", width)
 
 
 def _int(text: str, fallback: int) -> int:

@@ -71,8 +71,7 @@ src/termy/
         script_runner.py     sends a script step by step
         command_manager.py   command manager (dialog)
         command_buttons.py   the commands as buttons below the input
-        sidebar.py           dock that minimizes to a narrow rail
-        snapshot_panel.py    snapshot sidebar: list, view, copy, save, delete
+        snapshot_menu.py     Snapshots menu: take, view, copy, save, delete
         dialogs.py           project and application settings
         settings.py          application settings in an INI file
 tools/demo_device.py         TCP server that behaves like an ECU with a VT100 screen
@@ -94,11 +93,11 @@ Frozen dataclasses with explicit validation. No validation library.
 | Model | Fields |
 |---|---|
 | `RxChunk` | `data: bytes`, `t_ns: int` (monotonic), `frames` (CAN metadata, empty for TCP) |
-| `Command` | `command`, `alias`, `description`, `category`, `shortcut` (F1–F12), `enabled`, `shortcut_sends` (None: the setting) |
+| `Command` | `command`, `alias`, `key_sends` (in the file: `shortcut_sends`); F1 to F12 by position (`Catalog.keys`) |
 | `TerminalConfig` | `cols=80`, `rows=23`, `scrollback=2000`, `encoding`, font, colours, cursor |
-| `TcpConfig` | `host`, `port`, `timeout_ms`, `auto_reconnect`, `rx_buffer` |
+| `TcpConfig` | `host`, `port`, `timeout_ms`, `auto_reconnect` |
 | `CanConfig` | `net` (empty: own channel), `channel`, `device_id`, `bitrate`, `tx_id`, `tx_extended`, `rx_id`, `rx_extended` |
-| `Project` | `schema`, `version`, `id` (UUID), `name`, `description`, `terminal`, `transport`, `tcp`, `can`, `line_ending`, `local_echo`, `snapshots`, `commands`, `scripts` |
+| `Project` | `schema`, `version`, `id` (UUID), `name`, `terminal`, `transport`, `tcp`, `can`, `line_ending`, `local_echo`, `snapshots`, `commands`, `scripts` |
 | `Script`, `Step` | `name`, `repeat` (0: until stopped), `steps`; `command`, `wait_ms` |
 | snapshot data | size, cursor, rows as runs of (text, attributes) (`term/snapshot.py`) |
 | `Snapshot` | time taken, reason, the snapshot data, whether it is also in a recording, its file (`core/snapshots.py`) |
@@ -138,6 +137,7 @@ be changed while disconnected.
 - Timeout and automatic reconnect (off by default) are settings; their dialog follows in phase 5.
 
 **PCAN** (`PcanChannel`, used by `CanTransport` and by the status bar)
+- python-can is imported inside functions, not at the start ([performance.md](performance.md)).
 - python-can's `PcanBus` (ADR-002). One reader thread blocks in `recv`, passes frames on in batches of up to 64, publishes
   `BusStats` every 250 ms, and is joined by `close()`.
 - **Status frames are switched off**, because python-can delivers them as data ([pcan.md](pcan.md)).
@@ -197,18 +197,16 @@ Three layers: **parser** (bytes to actions), **screen** (grid and state), **widg
 - Lines scrolled off a region that starts in row 1 go to the scrollback.
 - Resizing keeps the content: rows are dropped below the cursor first, then at the top into the scrollback.
 - A device can't change the size (132-column mode is ignored).
-- Origin mode is ignored by default (`origin_mode` false, user 2026-12-03), because devices set it and still address the
-  whole screen; it is then ignored completely, also when the cursor is restored. Switched on in the project, it is
-  followed as on a VT100.
+- There is no origin mode (ADR-034).
 - An unterminated string (OSC, DCS) ends after 4096 bytes.
 
 | Supported | Not supported, consumed silently |
 |---|---|
 | CR, LF, VT, FF, BS, TAB, BEL, SO/SI | DCS, APC, PM and SOS strings |
-| CUU/CUD/CUF/CUB, CNL/CPL, CHA, VPA, CUP/HVP | Mouse and bracketed-paste modes |
+| CUU/CUD/CUF/CUB, CNL/CPL, CHA, VPA, CUP/HVP | Origin mode (DECOM), mouse and bracketed-paste modes |
 | ED, EL, ECH, ICH, DCH, IL, DL, SU, SD | Graphics such as sixel |
 | DECSTBM, DECSC/DECRC, CSI s/u, IND, RI, NEL, RIS | Window operations; OSC except the title |
-| DECTCEM, DECAWM, DECOM, DECSCNM, IRM, LNM, DECSTR, tab stops | Alternate screen (on demand) |
+| DECTCEM, DECAWM, DECSCNM, IRM, LNM, DECSTR, tab stops | Alternate screen (on demand) |
 | SGR: 16 colours, bright, 256, RGB, bold, italic, underline, reverse | Double-width/height lines, blink |
 | DEC line drawing | Replies to DSR and DA, unless switched on (ADR-007) |
 
@@ -221,8 +219,8 @@ Three layers: **parser** (bytes to actions), **screen** (grid and state), **widg
   scrolls into the scrollback, the rows below that region change their number and a selection there moves.
 - Selection: ADR-012. The status bar shows how many characters are selected and the size in columns × rows.
 - The widget shows any `Screen` (`set_model`). Besides the live one, it shows a frozen copy while the display is paused
-  (ADR-023), a snapshot from the sidebar (ADR-025), and the screen of a playback. Pause and snapshot are marked by the
-  colour of the margin and a banner above the terminal.
+  (ADR-023), a snapshot (ADR-025), and the screen of a playback. Pause and snapshot are marked by a coloured part
+  of the status bar with a button to go back (ADR-031).
 
 ## 7. Commands
 
@@ -237,16 +235,15 @@ Three layers: **parser** (bytes to actions), **screen** (grid and state), **widg
 - **Tab, Shift+Tab, Up and Down** move through the suggestions and preview them in the input. **Enter** with the list
   open takes the suggestion and closes the list; with the list closed it sends what the input shows. **Esc** closes the
   popup and restores the typed text.
-- **Buttons and history** share their clicks (ADR-021): left sends, right puts the command into the input. Disabled
-  commands are greyed out and never sent from there.
+- **Buttons and history** share their clicks (ADR-021): left sends, right puts the command into the input.
 - **Quick add:** Ctrl+D adds the line to the catalog without a dialog. termy can't know whether a command worked, so this
   stays the user's decision.
 - **Ctrl+R** searches the history while typing. Enter takes a hit over, a second Enter sends it.
 - **History** is per project and stored in termy home, not in the project file (ADR-008). It stores what was sent, each
-  time, with the time. Up and Down skip repetitions, search and suggestions show a command once. Histories of older versions
+  time, with the time and the name of the script that sent it. Up and Down skip repetitions, search and suggestions show a command once. Histories of older versions
   have no times.
 - **Shortcuts** of termy are fixed and listed in `ui/shortcuts.py`. A one-line hint bar shows those of the focused widget;
-  Help → Keyboard Shortcuts shows all, with the project's command shortcuts. Commands may only use F1 to F12 (ADR-024).
+  Help → Keyboard Shortcuts shows all, with the keys of the project's commands: F1 to F12 for the first twelve (ADR-035).
 
 **Scripts** (ADR-028)
 - `ScriptRunner` sends the lines with a single-shot timer, so the window never blocks. The wait counts from sending a step.
@@ -265,11 +262,11 @@ One JSON file per project, with stable order and indentation, so it can be versi
   "version": 3,
   "id": "0b0f3c9e-6a0e-4a43-9a52-3d1f3f6c5a11",
   "name": "Motor ECU",
-  "terminal": { "cols": 80, "rows": 23, "scrollback": 2000, "encoding": "utf-8", "origin_mode": false },
+  "terminal": { "cols": 80, "rows": 23, "scrollback": 2000, "encoding": "utf-8" },
   "transport": "can",
   "tcp": {
     "host": "127.0.0.1", "port": 2323,
-    "timeout_ms": 5000, "auto_reconnect": false, "rx_buffer": 65536
+    "timeout_ms": 5000, "auto_reconnect": false
   },
   "can": {
     "channel": "PCAN_USBBUS1", "device_id": 1, "bitrate": 500000,
@@ -277,7 +274,7 @@ One JSON file per project, with stable order and indentation, so it can be versi
   },
   "line_ending": "CR",
   "commands": [
-    { "command": "motor start", "alias": "start", "category": "Motor", "shortcut": "F2", "shortcut_sends": true },
+    { "command": "motor start", "alias": "start" },
     { "command": "motor reset", "enabled": false },
     { "command": "digital_in set <name> <value>" }
   ],
@@ -308,15 +305,15 @@ One JSON file per project, with stable order and indentation, so it can be versi
 - **Save As** makes a project of its own, with a new id and therefore its own, empty history.
 - Commands are exported and imported as `termy-commands` JSON; a whole project can be imported, too.
 - Saving is atomic (temporary file plus `os.replace`).
-- `enabled`, `shortcut_sends`, `snapshots.in_sidebar`, `can.net` and `scripts` are written only when they differ from the default, so the
-  version stays 3 and older termy keeps them as unknown fields.
+- `shortcut_sends`, `can.net` and `scripts` are written only when they differ from the default, so the version stays 3 and older
+  termy keeps them as unknown fields. Fields of removed settings are dropped when reading (ADR-034, ADR-035).
 - The CAN identifiers shown in bold are those loaded with the project. Saving doesn't change them.
 - `PCAN_USBBUS1` can mean another adapter after plugging in again. The adapter is found by `device_id` if that is unique
   among the connected ones, otherwise by `channel` (ADR-019).
 
 Switching the project asks before it ends a connection, and clears the terminal.
 
-Settings (font, colours, cursor, history rows, command times, recent projects, window) use `QSettings` with an INI file in termy home:
+Settings (font, colours, whether the cursor is shown, history rows, connecting at the start, recent projects, window) use `QSettings` with an INI file in termy home:
 `TERMY_HOME`, default `%LOCALAPPDATA%\termy` (ADR-009).
 
 ## 9. Recording (`.termyrec`)
@@ -363,8 +360,8 @@ as complete.
 
 **Snapshots outside recordings** (ADR-025): Take Snapshot always stores the screen as shown in
 `termy home\snapshots\<project id>\<YYYYMMDD-HHMMSS-ffffff>.json` (`termy-snapshot`, version 1, with time, reason, whether it
-is also in a recording, and the snapshot data). Automatic snapshots of a recording are stored there too, unless the project
-switches it off. The snapshot sidebar lists them, newest first; copied or saved, they become text or HTML.
+is also in a recording, and the snapshot data). Automatic snapshots of a recording are stored there too.
+The Snapshots menu lists them, newest first; copied or saved, they become text or HTML.
 
 ## 10. Risks
 

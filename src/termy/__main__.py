@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtWidgets import QApplication
 
 from termy.core.files import home
-from termy.transport import nets
+from termy.transport import nets, pcan
 from termy.ui.main_window import MainWindow
 
 
@@ -41,6 +41,8 @@ def main() -> int:
     problem = nets.enable(args.nets) if args.nets else ""
     window = MainWindow(project_path=args.project)
     window.show()
+    app.processEvents()  # shown completely before anything that can take longer
+    pcan.preload()
     window.connect_at_start()
     if problem:
         window.command_panel.show_error(problem)

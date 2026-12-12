@@ -379,18 +379,18 @@ def record(window: MainWindow) -> Path:
 
 def test_actions_and_indicator_follow_the_state(window: MainWindow) -> None:
     start, pause, stop = window._start_action, window._pause_action, window._stop_action
-    assert enabled(start, pause, stop, window._snapshot_action) == [True, False, False, True], "always"
+    assert enabled(start, pause, stop, window.snapshots.take_action) == [True, False, False, True], "always"
     start.trigger()
-    assert enabled(start, pause, stop, window._snapshot_action) == [False, True, True, True]
+    assert enabled(start, pause, stop, window.snapshots.take_action) == [False, True, True, True]
     assert "REC 00:00" in window._recording_label.text()
     pause.trigger()
     assert pause.text() == "&Resume"
     assert "❚❚" in window._recording_label.text()
-    assert window._snapshot_action.isEnabled(), "taken without the recording"
+    assert window.snapshots.take_action.isEnabled(), "taken without the recording"
     pause.trigger()
     stop.trigger()
     assert window._recording_label.text() == ""
-    assert "Recorded to" in window.command_panel.feedback.text()
+    assert "Recorded to" in window.statusBar().currentMessage()
     assert window.last_recording is not None
     assert window.last_recording.name.startswith("Motor_ECU-")
 
@@ -438,10 +438,10 @@ def test_playback_asks_before_it_ends_the_connection(
 def test_no_playback_while_recording_and_no_bad_files(window: MainWindow, tmp_path: Path) -> None:
     window.start_recording()
     window.open_recording(tmp_path / "missing")
-    assert "Stop the recording" in window.command_panel.feedback.text()
+    assert "Stop the recording" in "\n".join(window.command_panel.strip.notes)
     window.stop_recording()
     window.open_recording(tmp_path / "missing")
-    assert "could not be read" in window.command_panel.feedback.text()
+    assert "could not be read" in "\n".join(window.command_panel.strip.notes)
     assert window.player is None
 
 
@@ -454,7 +454,7 @@ def test_saving_also_works_while_recording(window: MainWindow, tmp_path: Path) -
     assert any(e.get("d") == "so far" for e in load_recording(tmp_path / "copy.termyrec").events)
     (tmp_path / "file").write_text("")
     window.save_recording(tmp_path / "file" / "x")
-    assert "could not be saved" in window.command_panel.feedback.text()
+    assert "could not be saved" in "\n".join(window.command_panel.strip.notes)
 
 
 def test_exported_text_names_project_and_times(qtbot: QtBot) -> None:
@@ -540,29 +540,16 @@ def test_closing_the_window_finishes_the_recording(window: MainWindow) -> None:
     assert kinds(load_recording(window.last_recording))[0] == "state"
 
 
-def test_ignored_origin_mode_is_replayed(rig: Rig) -> None:
-    rig.device.says(b"\x1b[2;4r\x1b[?6h")
-    rig.start(idle_ms=0)
-    rig.device.says(b"\x1b[1;1Hone")
-    rig.controller.set_ignore_origin(True)
-    rig.controller.set_ignore_origin(True)
-    rig.device.says(b"\x1b[?6h\x1b[1;1Htwo")
-    recording = rig.stop()
-    assert kinds(recording) == ["state", "rx", "state", "rx"]
-    player = Player(recording)
-    player.seek(len(recording.events))
-    assert player.screen.text == rig.screen.text
-    assert [row.strip() for row in rig.screen.text[:2]] == ["two", "one"]
-
-
-def test_states_of_older_recordings_follow_origin_mode(rig: Rig) -> None:
+def test_older_recordings_with_origin_mode_can_be_played(rig: Rig) -> None:
+    """They have more flags; origin mode itself is no longer followed (ADR-034)."""
     rig.start(idle_ms=0)
     recording = rig.stop()
-    del recording.events[0]["screen"]["flags"]["ignore_origin"]
+    screen = recording.events[0]["screen"]
+    screen["flags"] |= {"origin": True, "ignore_origin": False}
+    screen["saved"]["origin"] = True
     player = Player(recording)
     player.seek(1)
     assert player.position == 1
-    assert player.screen.ignore_origin is False
 
 
 # ---------------------------------------------------------------------- example

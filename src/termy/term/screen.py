@@ -71,7 +71,6 @@ class _Saved:
     x: int = 0
     y: int = 0
     attrs: Attrs = DEFAULT
-    origin: bool = False
     charsets: tuple[str, str] = ("B", "B")
     shift: int = 0
 
@@ -88,7 +87,6 @@ class Screen:
         self.reply: Callable[[bytes], None] | None = None  # answers to device queries; None: not answered
         self.bell: Callable[[], None] | None = None
         self.before_clear: Callable[[], None] | None = None  # the device is about to empty the screen
-        self.ignore_origin = False  # change it with `set_ignore_origin`
         self.reset()
 
     def reset(self) -> None:
@@ -118,12 +116,6 @@ class Screen:
         )
         return other
 
-    def set_ignore_origin(self, on: bool) -> None:
-        """Positions always count from the first row, whatever the device says about origin mode."""
-        self.ignore_origin = on
-        if on:
-            self.origin = self._saved.origin = False
-
     def _hard_reset(self) -> None:
         """RIS, sent by the device."""
         if self.before_clear:
@@ -134,7 +126,7 @@ class Screen:
         self.attrs = DEFAULT
         self._saved = _Saved()
         self.top, self.bottom = 0, self.rows - 1  # scroll region, inclusive
-        self.origin = self.insert = False
+        self.insert = False
         self.autowrap = self.cursor_visible = True
         self.charsets, self.shift = ("B", "B"), 0
         self.wrap_pending = False  # the last column was just written; the next character wraps
@@ -285,11 +277,8 @@ class Screen:
         self.wrap_pending = False
 
     def _move_to(self, y: int, x: int) -> None:
-        """Absolute position; relative to the scroll region in origin mode."""
-        if self.origin:
-            self.y = max(self.top, min(self.top + y, self.bottom))
-        else:
-            self.y = max(0, min(y, self.rows - 1))
+        """Absolute position, always from the first row: there is no origin mode (ADR-034)."""
+        self.y = max(0, min(y, self.rows - 1))
         self._move_x(x)
 
     def _up(self, count: int) -> None:
@@ -321,14 +310,12 @@ class Screen:
         self._move_x(0)
 
     def _save(self) -> None:
-        self._saved = _Saved(self.x, self.y, self.attrs, self.origin, self.charsets, self.shift)
+        self._saved = _Saved(self.x, self.y, self.attrs, self.charsets, self.shift)
 
     def _restore(self) -> None:
         s = self._saved
-        self.attrs, self.origin, self.charsets, self.shift = s.attrs, s.origin, s.charsets, s.shift
+        self.attrs, self.charsets, self.shift = s.attrs, s.charsets, s.shift
         self.y = min(s.y, self.rows - 1)
-        if self.origin:
-            self.y = max(self.top, min(self.y, self.bottom))
         self._move_x(s.x)
 
     # ------------------------------------------------------------------ editing
@@ -431,15 +418,12 @@ class Screen:
         if mode == 5:
             self.reverse_screen = on
             self._touch(0, self.rows)
-        elif mode == 6 and not self.ignore_origin:
-            self.origin = on
-            self._move_to(0, 0)
         elif mode == 7:
             self.autowrap = on
             self.wrap_pending = False
         elif mode == 25:
             self.cursor_visible = on
-        else:  # including mode 3 (132 columns): the size is the user's decision
+        else:  # including 3 (132 columns): the size is the user's decision; and 6 (origin mode)
             self._count_unsupported(f"CSI ?{mode}{'h' if on else 'l'}")
 
     def _clear_tabs(self, how: int) -> None:
@@ -453,8 +437,7 @@ class Screen:
         if kind == 5:
             self._reply("\x1b[0n")
         elif kind == 6:
-            row = self.y - self.top if self.origin else self.y
-            self._reply(f"\x1b[{row + 1};{self.x + 1}R")
+            self._reply(f"\x1b[{self.y + 1};{self.x + 1}R")
 
     def _reply(self, text: str) -> None:
         if self.reply:

@@ -4,8 +4,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from PySide6.QtCore import QMimeData, QPoint, Qt
-from PySide6.QtGui import QColor, QGuiApplication
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt
+from PySide6.QtGui import QColor, QGuiApplication, QMouseEvent
 from pytestqt.qtbot import QtBot
 
 from termy.term.parser import Parser
@@ -297,3 +297,36 @@ def test_the_grid_stands_out_from_the_room_around_it(rig: Rig) -> None:
     margin = image.pixelColor(1, 1)
     assert margin != rig.cell_background(1, 0) == terminal_widget._BACKGROUND
     assert image.pixelColor(image.width() // 2, image.height() - 2) == margin, "below"
+
+
+def test_the_scroll_bar_appears_only_when_it_is_needed(rig: Rig) -> None:
+    """User, 2026-12-12: an empty bar beside the grid looked like a mistake."""
+    widget = rig.widget
+
+    def move(x: int) -> None:
+        where, none = QPointF(x, 20), Qt.MouseButton.NoButton
+        widget.mouseMoveEvent(
+            QMouseEvent(QEvent.Type.MouseMove, where, where, none, none, Qt.KeyboardModifier.NoModifier)
+        )
+
+    edge = widget.viewport().width() - 2
+    widget.model.clear()
+    move(edge)
+    if widget.verticalScrollBar().maximum() == 0:
+        assert not widget.overlay.isVisible(), "there is nothing to scroll"
+    Parser(widget.model).feed(b"line\r\n" * 200)
+    widget._show_changes()
+    move(5)
+    assert not widget.overlay.isVisible() and widget.verticalScrollBar().maximum() > 0
+    size = widget.viewport().size()
+    move(edge)
+    assert widget.overlay.isVisible() and widget.viewport().size() == size
+    assert widget.overlay.geometry().right() == widget.viewport().geometry().right()
+    move(5)
+    assert not widget.overlay.isVisible()
+    widget.verticalScrollBar().setValue(3)  # as the wheel does
+    assert widget.overlay.isVisible() and widget.overlay.value() == 3
+    widget.overlay.setValue(7)
+    assert widget.verticalScrollBar().value() == 7
+    widget.overlay.setValue(widget.overlay.maximum())
+    assert not widget.overlay.isVisible(), "the newest lines are shown again"

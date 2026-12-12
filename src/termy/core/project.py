@@ -35,7 +35,6 @@ class TerminalConfig:
     rows: int = 23
     scrollback: int = 2000
     encoding: str = "utf-8"
-    origin_mode: bool = False  # False: the device's origin mode (DECOM) is ignored
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -45,7 +44,6 @@ class TcpConfig:
     port: int
     timeout_ms: int = 5000
     auto_reconnect: bool = False
-    rx_buffer: int = 65536
     extra: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -53,7 +51,7 @@ class TcpConfig:
             raise ValueError("host is missing")
         if not 1 <= self.port <= 65535:
             raise ValueError(f"port {self.port} is not between 1 and 65535")
-        if self.timeout_ms < 1 or self.rx_buffer < 1:
+        if self.timeout_ms < 1:
             raise ValueError("timeout and receive buffer must be positive")
 
 
@@ -86,7 +84,6 @@ class SnapshotConfig:
     on_clear: bool = True
     idle_ms: int = 1000  # 0: not
     marker: str = ""  # with escapes, e.g. ESC as \x1b; empty: none
-    in_sidebar: bool = True  # automatic ones are also listed in the snapshot sidebar
     extra: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -97,7 +94,6 @@ class SnapshotConfig:
 class Project:
     name: str
     id: str = field(default_factory=lambda: str(uuid.uuid4()))  # names the history
-    description: str = ""
     terminal: TerminalConfig = field(default_factory=TerminalConfig)
     transport: str = "can"
     tcp: TcpConfig = field(default_factory=lambda: TcpConfig("127.0.0.1", 2323))
@@ -239,7 +235,7 @@ MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
 # ---------------------------------------------------------------------- reading
 
 
-_COMMAND_FIELDS = ("command", "alias", "description", "category", "shortcut")
+_COMMAND_FIELDS = ("command", "alias")
 
 
 class _Reader:
@@ -256,6 +252,11 @@ class _Reader:
     @property
     def problem_count(self) -> int:
         return len(self._problems)
+
+    def drop(self, *names: str) -> None:
+        """Fields of older versions that mean nothing any more. They are not written again."""
+        for name in names:
+            self.rest.pop(name, None)
 
     def get(self, key: str, default: T, valid: Callable[[Any], bool] = lambda _: True) -> T:
         """A value of the default's type."""
@@ -287,7 +288,6 @@ def _project(r: _Reader, default_name: str) -> Project:
     project = Project(
         name=r.get("name", default_name),
         id=r.get("id", str(uuid.uuid4()), _filled),
-        description=r.get("description", ""),
         terminal=_terminal(r.object("terminal")),
         transport=r.get("transport", "can", _filled),
         tcp=_tcp(r.object("tcp")),
@@ -303,12 +303,12 @@ def _project(r: _Reader, default_name: str) -> Project:
 
 
 def _terminal(r: _Reader) -> TerminalConfig:
+    r.drop("origin_mode")
     valid: dict[str, Callable[[Any], bool]] = {
         "cols": lambda v: 1 <= v <= 1000,
         "rows": lambda v: 1 <= v <= 1000,
         "scrollback": lambda v: 0 <= v <= 1_000_000,
         "encoding": _is_encoding,
-        "origin_mode": lambda v: True,
     }
     default = TerminalConfig()
     values = {key: r.get(key, getattr(default, key), check) for key, check in valid.items()}
@@ -324,10 +324,10 @@ def _catalog(r: _Reader) -> Catalog:
 
 def _add_command(catalog: Catalog, r: _Reader) -> None:
     fields = [r.get(key, "") for key in _COMMAND_FIELDS]
-    enabled = r.get("enabled", True)
-    sends = r.get("shortcut_sends", False) if "shortcut_sends" in r.rest else None
+    sends = r.get("shortcut_sends", True)
+    r.drop("shortcut", "enabled")
     try:
-        catalog.add(Command(*fields, extra=r.rest, enabled=enabled, shortcut_sends=sends))
+        catalog.add(Command(*fields, extra=r.rest, key_sends=sends))
     except ValueError as e:
         r.problem("command", str(e))
 
@@ -358,11 +358,11 @@ def _scripts(r: _Reader) -> list[Script]:
 
 
 def _snapshots(r: _Reader) -> SnapshotConfig:
+    r.drop("in_sidebar")
     return SnapshotConfig(
         on_clear=r.get("on_clear", True),
         idle_ms=r.get("idle_ms", 1000, lambda v: 0 <= v <= 3_600_000),
         marker=r.get("marker", "", _is_marker),
-        in_sidebar=r.get("in_sidebar", True),
         extra=r.rest,
     )
 
@@ -376,12 +376,12 @@ def _is_marker(text: str) -> bool:
 
 
 def _tcp(r: _Reader) -> TcpConfig:
+    r.drop("rx_buffer")
     return TcpConfig(
         host=r.get("host", "127.0.0.1", _filled),
         port=r.get("port", 2323, lambda v: 1 <= v <= 65535),
         timeout_ms=r.get("timeout_ms", 5000, lambda v: v >= 1),
         auto_reconnect=r.get("auto_reconnect", False),
-        rx_buffer=r.get("rx_buffer", 65536, lambda v: v >= 1),
         extra=r.rest,
     )
 
@@ -431,14 +431,13 @@ def to_data(p: Project) -> dict[str, Any]:
         "version": VERSION,
         "id": p.id,
         "name": p.name,
-        **({"description": p.description} if p.description else {}),
         "terminal": _without_extra(p.terminal),
         "transport": p.transport,
         "tcp": _without_extra(p.tcp),
         "can": _can_data(p.can),
         "line_ending": p.line_ending,
         **({"local_echo": True} if p.local_echo else {}),
-        **({"snapshots": _snapshots_data(p.snapshots)} if p.snapshots != SnapshotConfig() else {}),
+        **({"snapshots": _without_extra(p.snapshots)} if p.snapshots != SnapshotConfig() else {}),
         "commands": [_command_data(c) for c in p.commands],
         **({"scripts": [_script_data(s) for s in p.scripts]} if p.scripts else {}),
         **p.extra,
@@ -461,22 +460,10 @@ def _script_data(s: Script) -> dict[str, Any]:
 
 def _command_data(c: Command) -> dict[str, Any]:
     fields = {k: getattr(c, k) for k in _COMMAND_FIELDS}
-    # Written only when they differ from the default, so that older versions see nothing new.
-    flags = {
-        **({"enabled": False} if not c.enabled else {}),
-        **({"shortcut_sends": c.shortcut_sends} if c.shortcut_sends is not None else {}),
-    }
+    flags = {} if c.key_sends else {"shortcut_sends": False}  # the name that older versions know
     return {k: v for k, v in fields.items() if v} | flags | c.extra
 
 
 def _without_extra(config: TerminalConfig | TcpConfig | CanConfig | SnapshotConfig) -> dict[str, Any]:
     data = dict(vars(config))
     return data | data.pop("extra")
-
-
-def _snapshots_data(config: SnapshotConfig) -> dict[str, Any]:
-    """`in_sidebar` only when it is off, so files stay as older termy wrote them."""
-    data = _without_extra(config)
-    if config.in_sidebar:
-        del data["in_sidebar"]
-    return data

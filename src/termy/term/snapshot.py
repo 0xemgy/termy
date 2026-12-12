@@ -13,7 +13,6 @@ from termy.term.screen import DEFAULT, Attrs, Line, Screen, _Saved
 MAX_SIZE = 1000  # columns or rows
 
 _FLAGS = (
-    "origin",
     "insert",
     "newline",
     "autowrap",
@@ -60,7 +59,7 @@ def dump_state(screen: Screen) -> dict[str, Any]:
     saved = s._saved
     return {
         **dump_snapshot(s),
-        "flags": {name: getattr(s, name) for name in _FLAGS} | {"ignore_origin": s.ignore_origin},
+        "flags": {name: getattr(s, name) for name in _FLAGS},
         "region": [s.top, s.bottom],
         "attrs": list(s.attrs),
         "charsets": list(s.charsets),
@@ -70,7 +69,6 @@ def dump_state(screen: Screen) -> dict[str, Any]:
             "x": saved.x,
             "y": saved.y,
             "attrs": list(saved.attrs),
-            "origin": saved.origin,
             "charsets": list(saved.charsets),
             "shift": saved.shift,
         },
@@ -87,7 +85,6 @@ def load_state(screen: Screen, data: dict[str, Any]) -> None:
     s = screen
     for name in _FLAGS:
         setattr(s, name, data["flags"][name])
-    s.ignore_origin = bool(data["flags"].get("ignore_origin", False))  # older recordings don't have it
     s.top, s.bottom = top, bottom
     s.attrs = Attrs(*data["attrs"])
     s.charsets = _charsets(data["charsets"])
@@ -98,7 +95,6 @@ def load_state(screen: Screen, data: dict[str, Any]) -> None:
         int(saved["x"]),
         max(0, int(saved["y"])),
         Attrs(*saved["attrs"]),
-        bool(saved["origin"]),
         _charsets(saved["charsets"]),
         1 if saved["shift"] else 0,
     )

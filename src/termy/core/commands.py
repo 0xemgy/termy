@@ -7,6 +7,8 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+KEYS = 12  # F1 to F12
+
 # "<name>": starts with a letter right after "<", so that "a < b" is not a placeholder.
 PLACEHOLDER = re.compile(r"<[A-Za-z_][^<>]*>")
 
@@ -15,13 +17,8 @@ PLACEHOLDER = re.compile(r"<[A-Za-z_][^<>]*>")
 class Command:
     command: str
     alias: str = ""
-    description: str = ""
-    category: str = ""
-    shortcut: str = ""  # F1 to F12
     extra: dict[str, Any] = field(default_factory=dict)  # unknown fields of the project file
-    # Disabled: not sent by the button or the shortcut, not suggested, alias not resolved.
-    enabled: bool = True
-    shortcut_sends: bool | None = None  # the shortcut sends (True) or loads (False); None: the global setting
+    key_sends: bool = True  # its F key sends it; False: puts it into the input
 
     def __post_init__(self) -> None:
         if not self.command.strip():
@@ -74,8 +71,9 @@ class Catalog:
         return next((c for c in self._commands if c.alias == alias), None) if alias else None
 
     @property
-    def enabled(self) -> list[Command]:
-        return [c for c in self._commands if c.enabled]
+    def keys(self) -> list[tuple[str, Command]]:
+        """The first commands have F1 to F12, by their position."""
+        return [(f"F{i}", c) for i, c in enumerate(self._commands[:KEYS], 1)]
 
 
 def resolve(line: str, catalog: Catalog) -> str:
@@ -83,13 +81,11 @@ def resolve(line: str, catalog: Catalog) -> str:
 
     An alias only counts as the whole line, or with exactly as many arguments as its command has placeholders.
     Anything else is sent as typed, so that a device command that starts with an alias is never changed.
-    The alias of a disabled command is not resolved.
     """
     result = line
     words = line.split()
     if words and not catalog.by_command(line):
         command = catalog.by_alias(words[0])
-        command = command if command and command.enabled else None
         if command and len(words) == 1:
             result = command.command
         elif command and len(words) - 1 == len(command.placeholders):

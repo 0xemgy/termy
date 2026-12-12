@@ -11,6 +11,7 @@ import pytest
 from pytestqt.qtbot import QtBot
 
 from termy.core.commands import Catalog, Command
+from termy.core.history import History
 from termy.core.project import Project, ProjectFile, load
 from termy.core.scripts import Script, Step
 from termy.ui.main_window import MainWindow
@@ -164,7 +165,10 @@ def test_a_script_is_run_from_the_menu(window: MainWindow, qtbot: QtBot) -> None
     assert window.stop_script_button.isVisible()
     assert "step 1/3" in window._script_label.text()
     qtbot.waitUntil(lambda: transport.sent == b"motor start\rversion\rstop\r")
-    assert "has finished" in window.command_panel.feedback.text()
+    entries = window.command_panel.input.history.entries
+    assert [e.command for e in entries] == ["motor start", "version", "stop"]
+    assert len({e.script for e in entries}) == 1 and entries[0].script, "marked with the script"
+    assert "has finished" in window.statusBar().currentMessage()
     assert not window.stop_script_button.isVisible()
     assert action.isEnabled()
 
@@ -178,12 +182,12 @@ def test_what_stops_a_script(
     window.script_actions[0].trigger()
     if how == "button":
         window.stop_script_button.click()
-        assert "Script stopped" in window.command_panel.feedback.text()
+        assert "Script stopped" in window.statusBar().currentMessage()
     elif how == "disconnect":
         window.disconnect_action.trigger()
     elif how == "error":
         transport.error.emit("No device acknowledged the last command.")
-        text = window.command_panel.feedback.text()
+        text = "\n".join(window.command_panel.strip.notes)
         assert "acknowledged" in text and "script was stopped" in text
     else:
         monkeypatch.setattr(window, "ask", lambda text: True)
@@ -194,12 +198,33 @@ def test_what_stops_a_script(
     assert window.runner.script is None
 
 
+def test_every_run_is_in_the_history(window: MainWindow, qtbot: QtBot) -> None:
+    """User, 2026-12-12 (D31). Fast scripts are shown and stored together, not command by command."""
+    transport = Loopback()
+    window.controller.connect_to(transport)
+    panel = window.command_panel
+    window.run_script(script(("a", 1), ("b", 1), repeat=2))
+    qtbot.waitUntil(lambda: window.runner.script is None)
+    assert panel.input.history.commands == ["a", "b"] * 2
+    panel.show_error("lost")
+    assert panel.strip.shown == ["a", "b", "a", "b", "▲ lost"], "below the last command"
+    path = panel.input.history._path
+    assert History(path).commands == ["a", "b"] * 2
+
+
+def test_what_a_script_sent_is_stored_when_the_window_closes(window: MainWindow) -> None:
+    window.controller.connect_to(Loopback())
+    window.run_script(script(("a", 0)))
+    window.close()
+    assert History(window.command_panel.input.history._path).commands == ["a"]
+
+
 def test_a_missing_value_sends_nothing(window: MainWindow) -> None:
     transport = Loopback()
     window.controller.connect_to(transport)
     window.run_script(script(("start", 0), ("set <x>", 0)))
     assert transport.sent == b""
-    assert "step 2" in window.command_panel.feedback.text()
+    assert "step 2" in "\n".join(window.command_panel.strip.notes)
 
 
 # ---------------------------------------------------------------------- manager

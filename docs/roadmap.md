@@ -100,7 +100,7 @@ Decisions of the user, 2026-12-03 (D3–D12 of that session):
 - Snapshot sidebar (D14–D18): a snapshot is shown full size in the terminal; snapshots are stored with their colours per
   project and kept until deleted (instead of a text file); copied and saved as text or HTML only; automatic snapshots of
   recordings are listed with a filter, and a project can switch that off; a dock of its own, tabbed with the commands.
-- The Windows program is unzipped before it is started; documented in the README, no installer (D13).
+- The Windows program is unzipped before it is started; documented in the README, no installer (D13). Superseded by an installer (ADR-030).
 - Menus: File, Edit, View (with Settings), Tools, Help.
 - The bus load graph is only in the popup; the status bar shows the load as text.
 
@@ -129,6 +129,17 @@ Requests of the user, 2026-12-12.
 - ☑ Connection menu and dialog instead of the tool bar, Ctrl+F3 and Ctrl+F4 (ADR-027)
 - ☑ Scripts: commands with waits, repetition, manager, stored in the project (ADR-028)
 - ☑ Commands as buttons at the bottom instead of the sidebar, menu Configuration (ADR-029)
+- ☑ Faster start ([performance.md](performance.md)); hardware tests passed afterwards, except for bus-off (not run)
+- ☑ Hardware tests with the final state of 2026-12-12: passed, except for bus-off (not run). An earlier failure was the
+  wiring between the adapters.
+- ☑ Errors are rows of the history, information is in the status bar (ADR-031)
+- ☑ The content determines the size of the window (ADR-032)
+- ☑ Default: connecting at the start if the project has a connection
+- ☑ Installer (ADR-030)
+- ☑ History: times on the right, highlight, Clear History, commands of scripts (ADR-033); no origin mode (ADR-034)
+- ☑ Fewer settings, F1 to F12 by position, Snapshots menu instead of the sidebar, no margin (ADR-035)
+- ☑ Command manager: only alias and command, undo, clipboard, rows can be dragged
+- ☑ Paused display and snapshots in the status bar (ADR-031); commands of another day with date and time
 - ☑ Demo device over CAN, termy on a net, with a script running
 - ☐ Tried by the user, also with the real device
 
@@ -144,14 +155,25 @@ Not verified yet: bus-off and unplugging on a net.
 ---
 
 ## Open questions
-None.
+- **D36:** A project with a PCAN net can't connect when termy is started from the start menu, because the net needs the option
+  `--pcan-nets` (ADR-026). How should the installed termy get it?
+
+## Resolved (user, 2026-12-12)
+- **Times of another day:** month, day and time, e.g. `12-11 14:03:22`; the tooltip has the year (D27).
+- **Paused display and snapshot:** shown in the status bar (D28, ADR-031).
+- **Size of the window:** fixed by its content (D29, ADR-032).
+- **Errors:** rows of the history (D30, ADR-031).
+- **Installer:** yes, with Inno Setup (D26, ADR-030).
+- **Repeated scripts:** every run goes into the history (D31, ADR-033).
+- **Fewer settings, no sidebar:** D32, D33, ADR-035.
+- **What an F key does:** set per command; it sends unless set otherwise (D34, D35, ADR-035).
 
 ## Resolved (user, 2026-12-03)
 - **Misplaced row on the real device:** solved with "Origin mode" off, which is now the default. The device sends
   `CSI ?6h` and `CSI ?6l` and addresses the whole screen while origin mode is on; why another terminal shows it correctly
   stays unexplained (not pursued).
 - **PCAN nets:** not now; built on 2026-12-12 (phase 9).
-- **Starting the Windows program:** unzip first, documented in the README; no installer (ADR-020).
+- **Starting the Windows program:** unzip first, documented in the README; no installer (ADR-020). Since 2026-12-12 there is one (ADR-030).
 - **Snapshot sidebar:** built as designed (ADR-025), see phase 8.
 - **Snapshots per project:** the sidebar lists only the open project's snapshots, stored by project id (D19).
 - **Names of snapshot files:** stored as `snapshots\<project id>\<YYYYMMDD-HHMMSS-ffffff>.json`; suggested name

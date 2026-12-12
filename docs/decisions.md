@@ -353,7 +353,7 @@ Conflicts inside the spec, and how they are resolved:
 - Adapters with the same device ID, e.g. 255, can't be told apart. Then the channel name counts.
 
 ## ADR-020: Windows program with PyInstaller, as a folder
-**Status:** Accepted, 2026-12-02 (the user wants an exe).
+**Status:** Accepted, 2026-12-02 (the user wants an exe). How it is passed on: superseded by ADR-030.
 
 **Decision**
 - `tools/termy.spec` builds `dist/termy` with `termy.exe` and its libraries. PyInstaller is in a dependency group of its own.
@@ -421,7 +421,8 @@ Conflicts inside the spec, and how they are resolved:
 - The widget already shows any `Screen` (playback uses it), so a copy is enough; nothing new is drawn.
 
 ## ADR-024: F1 to F12 belong to the commands
-**Status:** Accepted, 2026-12-03 (user). Replaces the shortcut rules of 2026-12-02.
+**Status:** Accepted, 2026-12-03 (user). Replaces the shortcut rules of 2026-12-02. Which command has which key and what it
+does: superseded by ADR-035.
 
 **Decision**
 - A command's shortcut may only be one of F1 to F12, without modifiers, as in the tool used before termy. termy uses no
@@ -499,7 +500,7 @@ details below were left to the implementation).
 - One script at a time, started from the menu. Any error of the connection ends it, also one caused by a command typed
   meanwhile.
 - A script with an invalid step in the file is left out as a whole and reported.
-- What a script sends is not added to the history; repetitions would flood it.
+- What a script sends is not added to the history; repetitions would flood it. (Superseded by ADR-033.)
 
 **Why**
 - A part of a sequence can do harm, e.g. a start without the stop. So it is checked first and never sent in pieces that were
@@ -523,3 +524,105 @@ semantics stay.
 - Category and search are no longer visible outside the command manager. The description is in the tooltip.
 - The buttons are above the status bar, not below it as in the old tool: Qt's main window keeps the status bar at the bottom.
 - The saved arrangement of docks is ignored once after the update.
+
+## ADR-030: An installer for the Windows program
+**Status:** Accepted, 2026-12-12 (user, D26). Supersedes passing the program on as a zip (ADR-020); the folder stays.
+
+**Decision**
+- `tools/termy.iss` (Inno Setup) installs the folder `dist/termy` for the current user in `%LOCALAPPDATA%\Programs\termy`.
+- Opening `.termy` files with termy and the desktop icon are options, both off.
+- The version comes from `pyproject.toml`.
+
+**Why**
+- The files are unpacked once, not at every start. Measured on 2026-12-12, 8 starts each in turn, median: folder 0.65 s, single
+  file (PyInstaller onefile) 2.2 s.
+- For one user, no administrator rights are needed.
+
+**Consequences**
+- Settings, history and projects in `%LOCALAPPDATA%\termy` are never touched, also not by uninstalling.
+- The installer is not signed, so Windows may warn.
+
+## ADR-031: Nothing that comes and goes changes the layout
+**Status:** Accepted, 2026-12-12 (user, D28 and D30). Supersedes the banner above the terminal of ADR-023 and ADR-025.
+
+**Decision**
+- An error is a red row of the history strip, below the command that was the last one then, without a time. It stays until termy
+  is closed or another project is opened. It is not stored, can't be sent by a click, and Up and Down don't reach it.
+- What only informs, e.g. that something was saved, is shown in the status bar for 4 s.
+- A paused display and a snapshot are shown by the coloured margin and in the status bar, with the button to go back.
+- Row, column and size in the status bar have a fixed width and are right of everything that comes and goes.
+
+**Why**
+- A line that appeared above or below the terminal made the window higher, and Qt doesn't shrink it again.
+- Below the command, it is clear what an error is about, and it can still be read later.
+
+**Alternatives**
+- A message on top of the history: tried, covered commands by halves.
+- Errors in the status bar: hide the state of the bus, and long texts are cut off.
+
+## ADR-032: The content determines the size of the window
+**Status:** Accepted, 2026-12-12 (user, D29).
+
+**Decision**
+- The window is as large as the grid (columns, rows, font), the rows of the history, the rows of command buttons and the bars
+  that are shown. It can't be resized or maximized. Only the position is remembered.
+- If the grid doesn't fit on the screen of the PC, the window can be resized and the terminal scrolls.
+
+**Why**
+- More room would only be margin: the number of columns and rows belongs to the project, not to the window.
+
+**Consequences**
+- Showing the sidebar or a recording makes the window larger; afterwards it has its old size again.
+- The docked sidebar has a fixed width as well.
+
+## ADR-033: The history shows more and is easier to use
+**Status:** Accepted, 2026-12-12 (user, D31).
+
+**Decision**
+- The time of a command is always shown, right of the commands. It is not a setting any more.
+- The command under the mouse is highlighted, on its button as well. In the history, only the text of a command can be clicked.
+- A right click beside the commands opens a menu with Clear History. It asks first, because the history is stored.
+- Commands of a script are added, marked with ►, with the name of the script in the tooltip and in the file.
+- The history has at least 4 rows.
+
+- Every run of a repeated script is added. The history keeps 1000 commands, so an endless script displaces what was typed;
+  the user knows that. The menu can clear only the commands of scripts.
+- What a script sends is shown and stored every 100 ms, not command by command: with a full history, one takes about 45 ms.
+
+## ADR-034: No origin mode
+**Status:** Accepted, 2026-12-12 (user). Supersedes the setting of 2026-12-03.
+
+**Decision**
+- `CSI ?6h` and `CSI ?6l` are counted as unsupported. Positions always count from the first row.
+- `origin_mode` in older project files is dropped.
+
+**Why**
+- The only known device that sets it addresses the whole screen. The setting was off by default and not needed.
+
+**Consequences**
+- A device that really uses origin mode is shown wrongly.
+- So is an older recording that was made with origin mode switched on.
+
+## ADR-035: Fewer settings, no sidebar
+**Status:** Accepted, 2026-12-12 (user, D32 to D35).
+
+**Decision**
+- F1 to F12 belong to the first twelve commands by their position; this can't be set. The command manager shows the
+  keys and can move commands, also with the mouse.
+- Whether the key sends or puts the command into the input is set per command, without a global setting. Without a setting of its
+  own, a command is sent, as by a left click.
+- A command has only an alias and the command. Description, category and disabling are removed.
+- The command manager works on lists of rows: every change is a new list, undo goes back to an earlier one.
+- A left click sends, a right click puts the command into the input; this can't be set either.
+- The snapshot sidebar is replaced by the menu Snapshots. Supersedes the sidebar of ADR-025; how snapshots are stored stays.
+- Removed: form of the cursor (always a block), colour around the terminal and the margin itself, display of row and column
+  (always shown), receive buffer of TCP (64 KiB), description of the project, automatic snapshots in the sidebar.
+- The size of the terminal can also be changed by a click on it in the status bar.
+- The vertical scroll bar of the terminal lies on the last column and is shown only while older lines are shown or with the
+  mouse at the right edge. A bar of its own would be an empty strip most of the time.
+
+**Consequences**
+- Descriptions and categories in an older project file stay there, unused. The other removed fields are dropped; a command that
+  was disabled is enabled again.
+- Moving, adding in between or deleting a command changes the keys of those after it.
+- There is no search in snapshots any more, and only one can be copied or saved at a time.

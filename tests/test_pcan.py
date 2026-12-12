@@ -300,7 +300,7 @@ def test_another_adapter_is_never_opened(
     monkeypatch: pytest.MonkeyPatch, found: int | None, text: str
 ) -> None:
     monkeypatch.setattr(pcan, "device_id_of", lambda channel: found)
-    monkeypatch.setattr(pcan, "PcanBus", lambda **options: pytest.fail("opened"))
+    monkeypatch.setattr("can.interfaces.pcan.pcan.PcanBus", lambda **options: pytest.fail("opened"))
     with pytest.raises(ValueError, match=text):
         PcanDevice("PCAN_USBBUS1", 500_000, 1)
 

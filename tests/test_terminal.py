@@ -28,7 +28,7 @@ def state(s: Screen) -> tuple[object, ...]:
         s.text,
         [line.attrs for line in s.lines],
         [line.text for line in s.scrollback],
-        (s.x, s.y, s.wrap_pending, s.attrs, s.top, s.bottom, s.origin, s.insert, s.newline, s.autowrap),
+        (s.x, s.y, s.wrap_pending, s.attrs, s.top, s.bottom, s.insert, s.newline, s.autowrap),
         (s.cursor_visible, s.reverse_screen, s.charsets, s.shift, s.tabs, s.title, s.unsupported),
         (s._saved.x, s._saved.y, s._saved.attrs),
     )
@@ -100,7 +100,7 @@ SCREENS = [
     ("CUD below the region", b"\x1b[1;2r\x1b[3;1H\x1b[BX", ["", "", "", "X"]),
     ("CUD stops at the region", b"\x1b[2;3r\x1b[1;1H\x1b[9BX", ["", "", "X", ""]),
     ("IL outside the region", FOUR + b"\x1b[1;2r\x1b[4;1H\x1b[L", ["1", "2", "3", "4"]),
-    ("origin mode", FOUR + b"\x1b[2;3r\x1b[?6h\x1b[HX\x1b[9;1HY", ["1", "X", "Y", "4"]),
+    ("no origin mode", FOUR + b"\x1b[2;3r\x1b[?6h\x1b[HX\x1b[9;1HY", ["X", "2", "3", "Y"]),
     # character sets, resets
     ("line drawing", b"\x1b(0lqk\x1b(Bq", ["┌─┐q", "", "", ""]),
     ("SO and SI", b"\x1b)0\x0eq\x0fq", ["─q", "", "", ""]),
@@ -261,7 +261,7 @@ def test_device_queries_are_answered_only_on_request() -> None:
     sent: list[bytes] = []
     screen.reply = sent.append
     parser.feed(b"\x1b[2;3H\x1b[6n\x1b[5n\x1b[c\x1b[?6h\x1b[6n")
-    assert sent == [b"\x1b[2;3R", b"\x1b[0n", b"\x1b[?6c", b"\x1b[1;1R"]
+    assert sent == [b"\x1b[2;3R", b"\x1b[0n", b"\x1b[?6c", b"\x1b[2;3R"]
 
 
 def test_unsupported_sequences_are_counted_up_to_a_limit() -> None:
@@ -337,24 +337,9 @@ def test_dirty_rows_are_exact() -> None:
 
 
 def test_a_device_that_sets_origin_mode_but_addresses_the_whole_screen() -> None:
-    """As seen on a real device: the first row appeared in the first row of the scroll region."""
-    init = b"\x1b[5;6r\x1b[?6h\x1b7"
+    """As seen on a real device: the first row would be the first of the scroll region (ADR-034)."""
     update = b"\x1b8\x1b7\x1b[1;3Htime\x1b[3;1Hvalue"
-    followed, ignored = Screen(10, 6), Screen(10, 6)
-    ignored.set_ignore_origin(True)
-    for screen in (followed, ignored):
-        Parser(screen).feed(init + update + update)
-    assert [row.rstrip() for row in followed.text] == ["", "", "", "", "  time", "value"]
-    assert [row.rstrip() for row in ignored.text] == ["  time", "", "value", "", "", ""]
-
-
-def test_ignoring_origin_mode_takes_effect_at_once_and_also_after_restoring_the_cursor() -> None:
     screen = Screen(10, 6)
-    parser = Parser(screen)
-    parser.feed(b"\x1b[5;6r\x1b[?6h\x1b7")
-    screen.set_ignore_origin(True)
-    parser.feed(b"\x1b[1;1Ha\x1b8\x1b[2;1Hb")
-    assert [row.rstrip() for row in screen.text[:2]] == ["a", "b"]
-    screen.set_ignore_origin(False)
-    parser.feed(b"\x1b[?6h\x1b[1;1Hc")
-    assert screen.text[4].rstrip() == "c"
+    Parser(screen).feed(b"\x1b[5;6r\x1b[?6h\x1b7" + update + update)
+    assert [row.rstrip() for row in screen.text] == ["  time", "", "value", "", "", ""]
+    assert screen.unsupported["CSI ?6h"] == 1

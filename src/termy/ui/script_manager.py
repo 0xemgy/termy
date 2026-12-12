@@ -110,9 +110,7 @@ class ScriptManager(QDialog):
         self.table.horizontalHeader().setStretchLastSection(True)  # both columns can be resized
         self.table.setColumnWidth(0, 380)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table.setItemDelegateForColumn(
-            0, _CommandDelegate([c.command for c in catalog.enabled], self.table)
-        )
+        self.table.setItemDelegateForColumn(0, _CommandDelegate([c.command for c in catalog], self.table))
         self.error = QLabel()
         self.error.setWordWrap(True)
         self.error.hide()

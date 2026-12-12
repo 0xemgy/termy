@@ -87,8 +87,11 @@ def test_fragments_and_joined_packets_give_the_same_stream(qtbot: QtBot, device:
     assert client.data == want
 
 
-def test_more_than_the_buffer_arrives_completely_and_in_portions(qtbot: QtBot, device: Device) -> None:
-    client = connect(qtbot, device, rx_buffer=10_000)
+def test_more_than_the_buffer_arrives_completely_and_in_portions(
+    qtbot: QtBot, device: Device, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tcp, "RX_BUFFER", 10_000)
+    client = connect(qtbot, device)
     want = bytes(i * 7 % 251 for i in range(300_000))
     device.socket.write(want)
     qtbot.waitUntil(lambda: len(client.data) == len(want), timeout=10_000)

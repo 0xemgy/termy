@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import math
+import textwrap
 from collections.abc import Callable
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import date, datetime
 from enum import Enum, auto
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import (
+    QColor,
     QContextMenuEvent,
     QFocusEvent,
     QFontMetricsF,
@@ -19,15 +22,19 @@ from PySide6.QtGui import (
     QPaintEvent,
     QPalette,
     QResizeEvent,
+    QTextCharFormat,
+    QTextCursor,
+    QWheelEvent,
 )
 from PySide6.QtWidgets import (
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QListWidget,
+    QMenu,
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
+    QTextEdit,
     QToolTip,
     QVBoxLayout,
     QWidget,
@@ -38,13 +45,23 @@ from termy.core.completion import Suggestion, suggest
 from termy.core.history import Entry, History
 from termy.ui.fonts import monospaced
 
-_FEEDBACK_MS = 6000
+_NOTE = "▲ "  # ⚠ is in no fixed font: it would make the row higher, and Qt would search all fonts for it
+_SCRIPT = "► "  # before the time of a command that a script sent
+_NOTE_COLOR = QColor("#dc3c3d")
 _POPUP_ROWS = 8
+_TOGETHER_MS = 100  # commands of a script within this time are shown together
 _CTRL = Qt.KeyboardModifier.ControlModifier
 _SHIFT = Qt.KeyboardModifier.ShiftModifier
 
 SEND, INSERT = "send", "insert"
 CLICK_HELP = "Left click: send · Right click: put into the input"
+
+
+def hover_color(palette: QPalette) -> QColor:
+    """Behind a command that a click would use, on its button and in the history alike."""
+    color = QColor(palette.color(QPalette.ColorRole.Highlight))
+    color.setAlpha(60)
+    return color
 
 
 def click_kind(button: Qt.MouseButton) -> str:
@@ -72,8 +89,7 @@ class SuggestionPopup(QListWidget):
         self.clear()
         width = min(30, max((len(s.name) for s in suggestions), default=0))
         for s in suggestions:
-            command = s.text if s.text != s.name and not s.word else ""
-            detail = "  ".join(d for d in (command, s.description) if d)
+            detail = s.text if s.text != s.name and not s.word else ""
             self.addItem(f"{s.name:<{width}}  {detail}".rstrip())
         if not suggestions:
             self.hide()
@@ -294,11 +310,26 @@ class CommandInput(QLineEdit):
 
 
 class _Times(QWidget):
-    """Left of the commands, so that selecting commands does not select times."""
+    """Right of the commands, so that selecting commands does not select times."""
 
     def __init__(self, strip: HistoryStrip) -> None:
         super().__init__(strip)
         self._strip = strip
+        self.setAutoFillBackground(True)
+        self.setBackgroundRole(QPalette.ColorRole.Base)  # as the commands
+
+    def event(self, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.ToolTip and isinstance(event, QHelpEvent):
+            QToolTip.showText(event.globalPos(), self._strip.mark_tip_at(event.pos()), self)
+            return True
+        return super().event(event)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        self._strip.wheelEvent(event)  # as over the commands; Qt doesn't pass it on
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        event.accept()
+        self._strip.menu().popup(event.globalPos())
 
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
@@ -307,23 +338,46 @@ class _Times(QWidget):
         painter.setFont(self._strip.font())
         for area, text in self._strip.time_rows():
             if area.bottom() >= 0 and area.top() <= self.height():
-                painter.drawText(area, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, text)
+                painter.drawText(area, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, text)
+
+
+@dataclass(frozen=True)
+class _Note:
+    """What went wrong, below the command that was the last one then. Not part of the history."""
+
+    after: Entry | None  # None: there was no command yet
+    text: str
+
+
+@dataclass(frozen=True)
+class _Line:
+    """A row of the strip."""
+
+    source: Entry | _Note
+    text: str
 
 
 class HistoryStrip(QPlainTextEdit):
     """All stored commands, oldest first; `rows` of them are visible, the others are scrolled to.
+    Errors are rows between them until termy is closed or another project is opened (ADR-031).
 
-    A left click sends a command, a right click puts it into the input, dragging selects text to copy.
+    A left click sends a command, a right click puts it into the input, dragging selects text to copy. The
+    command under the mouse is highlighted. Beside the commands, a right click opens a menu.
     """
 
     send_requested = Signal(str)
     loaded = Signal(str)
+    height_changed = Signal()
+    clear_requested = Signal(bool)  # only the commands of scripts
 
     def __init__(self, rows: int, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._rows = rows
         self._entries: list[Entry] = []
-        self._mode = "hover"
+        self._notes: list[_Note] = []
+        self._lines: list[_Line] = []
+        self._columns = 0  # for which the notes were wrapped
+        self._mouse: QPoint | None = None  # in the viewport
         self._times = _Times(self)
         self.setFont(monospaced(10))
         self.setReadOnly(True)
@@ -333,55 +387,111 @@ class HistoryStrip(QPlainTextEdit):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setFrameShape(QPlainTextEdit.Shape.NoFrame)
         self.verticalScrollBar().valueChanged.connect(self._times.update)
+        self.verticalScrollBar().valueChanged.connect(self._highlight)  # another command is under the mouse
+        self.viewport().setMouseTracking(True)
+        # Always the room of the longest one, so that nothing moves.
+        self._times_width = self.fontMetrics().horizontalAdvance(f"{_SCRIPT}00-00 00:00:00")
+        self.setViewportMargins(0, 0, self._times_width + 8, 0)
         self._set_height()
 
     def _set_height(self) -> None:
         row = math.ceil(QFontMetricsF(self.font()).lineSpacing())  # as the text layout rounds it
         margin = round(2 * self.document().documentMargin())
         self.setFixedHeight(self._rows * row + margin + 2)
+        self.height_changed.emit()
 
     def set_rows(self, rows: int, entries: list[Entry]) -> None:
         self._rows = rows
         self._set_height()
         self.show_entries(entries)
 
-    def set_times(self, mode: str) -> None:
-        """Times are shown "off" (never), on "hover", or "always"."""
-        self._mode = mode
-        self._place_times()
-
     def show_entries(self, entries: list[Entry]) -> None:
         """Shows the newest at the bottom; scrolling up shows the older ones."""
         self._entries = list(entries)
-        self.setPlainText("\n".join(e.command for e in self._entries))
-        self._place_times()
+        self._fill()
         bar = self.verticalScrollBar()
         bar.setValue(bar.maximum())
 
-    def _place_times(self) -> None:
-        texts = [_short_time(e) for e in self._entries] if self._mode == "always" else []
-        width = max((self.fontMetrics().horizontalAdvance(t) for t in texts), default=0)
-        width += self.fontMetrics().horizontalAdvance("  ") if width else 0
-        self.setViewportMargins(width, 0, 0, 0)
-        self._times.setGeometry(0, 0, width, self.height())
-        self._times.setVisible(width > 0)
+    @property
+    def notes(self) -> list[str]:
+        """The errors shown, oldest first."""
+        return [n.text for n in self._notes]
+
+    def add_note(self, text: str) -> None:
+        """An error below the newest command, once if it is repeated at once."""
+        note = _Note(self._entries[-1] if self._entries else None, text)
+        if not self._notes or self._notes[-1] != note:
+            self._notes.append(note)
+        self._refill()
+
+    def clear_notes(self) -> None:
+        self._notes = []
+
+    def _fill(self) -> None:
+        """The commands, each followed by its notes."""
+        known = {id(e) for e in self._entries}  # the oldest commands are dropped at some time
+        self._notes = [n for n in self._notes if n.after is None or id(n.after) in known]
+        below: dict[int, list[_Note]] = {}
+        for note in self._notes:
+            below.setdefault(id(note.after), []).append(note)
+        self._lines = [line for note in below.get(id(None), []) for line in self._wrapped(note)]
+        for entry in self._entries:
+            self._lines.append(_Line(entry, entry.command))
+            for note in below.get(id(entry), []):
+                self._lines += self._wrapped(note)
+        self.setPlainText("\n".join(line.text for line in self._lines))
+        red = QTextCharFormat()
+        red.setForeground(_NOTE_COLOR)
+        for row, line in enumerate(self._lines):
+            if isinstance(line.source, _Note):
+                cursor = QTextCursor(self.document().findBlockByNumber(row))
+                cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+                cursor.setCharFormat(red)
         self._times.update()
+        self._highlight()
+
+    def _wrapped(self, note: _Note) -> list[_Line]:
+        self._columns = self._fitting_columns()
+        rows = textwrap.wrap(note.text, self._columns, initial_indent=_NOTE, subsequent_indent="  ")
+        return [_Line(note, row) for row in rows]
+
+    def _fitting_columns(self) -> int:
+        """Characters in a row, beside the times."""
+        room = self.width() - self.viewportMargins().right() - 2 * self.document().documentMargin()
+        room -= self.verticalScrollBar().sizeHint().width()
+        return max(20, int(room / QFontMetricsF(self.font()).horizontalAdvance("M")))
+
+    def _refill(self) -> None:
+        """Who reads older commands is not interrupted."""
+        bar = self.verticalScrollBar()
+        position, newest = bar.value(), bar.value() == bar.maximum()
+        self._fill()
+        bar.setValue(bar.maximum() if newest else position)
 
     def time_rows(self) -> list[tuple[QRect, str]]:
+        """Area and text of the time of every row; a command of a script is marked."""
         rows = []
+        today = date.today()
         block = self.document().firstBlock()
-        for entry in self._entries:
-            area = self.blockBoundingGeometry(block).translated(self.contentOffset())
-            # The last block includes the margin of the document.
-            height = round(self.blockBoundingRect(self.document().firstBlock()).height())
-            top = round(area.top())
-            rows.append((QRect(4, top, self._times.width(), height), _short_time(entry)))
+        # The last block includes the margin of the document.
+        height = round(self.blockBoundingRect(block).height())
+        for line in self._lines:
+            top = round(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
+            text = ""
+            if isinstance(line.source, Entry):
+                text = (_SCRIPT if line.source.script else "") + _short_time(line.source.time, today)
+            rows.append((QRect(4, top, self._times_width, height), text))
             block = block.next()
         return rows
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
-        self._times.resize(self._times.width(), self.height())
+        # Between the commands and the scroll bar.
+        self._times.setGeometry(
+            self.viewport().geometry().right() + 1, 0, self._times_width + 8, self.height()
+        )
+        if self._notes and self._columns != self._fitting_columns():
+            self._refill()
 
     def event(self, event: QEvent) -> bool:
         if event.type() == QEvent.Type.ToolTip and isinstance(event, QHelpEvent):
@@ -390,14 +500,22 @@ class HistoryStrip(QPlainTextEdit):
         return super().event(event)
 
     def tip_at(self, point: QPoint) -> str:
-        """When the command at a point was sent; "" if that is unknown or not to be shown."""
-        row = self._row_at(point)
-        entry = self._entries[row] if 0 <= row < len(self._entries) else None
+        """What a click on the command at a point does, and when it was sent; "" beside the commands."""
+        entry = self._command_at(point)
         if entry is None:
             return ""
-        if self._mode == "off" or entry.time is None:
-            return CLICK_HELP
-        return f"Sent {entry.time.astimezone():%Y-%m-%d %H:%M:%S}\n{CLICK_HELP}"
+        sent = f"Sent {entry.time.astimezone():%Y-%m-%d %H:%M:%S}" if entry.time else ""
+        if entry.script:
+            sent += f" by the script {entry.script}"
+        return f"{sent}\n{CLICK_HELP}".lstrip()
+
+    def mark_tip_at(self, point: QPoint) -> str:
+        """What the mark before a time means; for a point in the column of the times."""
+        for line, (area, _) in zip(self._lines, self.time_rows(), strict=True):
+            if area.top() <= point.y() <= area.bottom():
+                script = line.source.script if isinstance(line.source, Entry) else ""
+                return f"{_SCRIPT}Sent by the script {script}" if script else ""
+        return ""
 
     @property
     def shown(self) -> list[str]:
@@ -405,9 +523,43 @@ class HistoryStrip(QPlainTextEdit):
         return text.split("\n") if text else []
 
     def entry_at(self, point: QPoint) -> str:
-        """The command at a point, or "" below the last one."""
+        """The command at a point, or "" beside the commands."""
+        entry = self._command_at(point)
+        return entry.command if entry else ""
+
+    def _command_at(self, point: QPoint) -> Entry | None:
+        """Only on its text: what is highlighted is what a click uses."""
         row = self._row_at(point)
-        return self._entries[row].command if 0 <= row < len(self._entries) else ""
+        source = self._lines[row].source if 0 <= row < len(self._lines) else None
+        if not isinstance(source, Entry):
+            return None
+        end = self.document().documentMargin() + self.fontMetrics().horizontalAdvance(source.command + " ")
+        return source if point.x() <= end else None
+
+    def _highlight(self) -> None:
+        """The command that a click would send now."""
+        marks: list[QTextEdit.ExtraSelection] = []
+        entry = self._command_at(self._mouse) if self._mouse is not None else None
+        if entry is not None and self._mouse is not None:
+            mark = QTextEdit.ExtraSelection()
+            cursor = QTextCursor(self.document().findBlockByNumber(self._row_at(self._mouse)))
+            cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+            mark.cursor = cursor  # type: ignore[attr-defined]
+            mark.format.setBackground(hover_color(self.palette()))  # type: ignore[attr-defined]
+            marks.append(mark)
+        self.setExtraSelections(marks)
+        shape = Qt.CursorShape.PointingHandCursor if marks else Qt.CursorShape.ArrowCursor
+        self.viewport().setCursor(shape)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        super().mouseMoveEvent(event)
+        self._mouse = event.position().toPoint()
+        self._highlight()
+
+    def leaveEvent(self, event: QEvent) -> None:
+        super().leaveEvent(event)
+        self._mouse = None
+        self._highlight()
 
     def _row_at(self, point: QPoint) -> int:
         """The row at a point of the viewport, -1 if there is none."""
@@ -425,15 +577,29 @@ class HistoryStrip(QPlainTextEdit):
             (self.send_requested if kind == SEND else self.loaded).emit(entry)
 
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:
-        event.accept()  # the right click puts the command into the input; there is no menu
+        """On a command, the right click puts it into the input. Beside the commands there is a menu."""
+        event.accept()
+        if not self.entry_at(event.pos()):
+            self.menu().popup(event.globalPos())
+
+    def menu(self) -> QMenu:
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        clear = menu.addAction("Clear &History…")
+        clear.setEnabled(bool(self._lines))
+        clear.triggered.connect(lambda: self.clear_requested.emit(False))
+        scripts = menu.addAction("Clear Commands of &Scripts…")
+        scripts.setEnabled(any(e.script for e in self._entries))
+        scripts.triggered.connect(lambda: self.clear_requested.emit(True))
+        return menu
 
 
-def _short_time(entry: Entry) -> str:
-    """The time of today, otherwise the date."""
-    if entry.time is None:
+def _short_time(at: datetime | None, today: date) -> str:
+    """The time, with month and day if it was not today. The tooltip has the year."""
+    if at is None:
         return ""
-    time = entry.time.astimezone()
-    return f"{time:%H:%M:%S}" if time.date() == datetime.now().date() else f"{time:%Y-%m-%d}"
+    time = at.astimezone()
+    return f"{time:%H:%M:%S}" if time.date() == today else f"{time:%m-%d %H:%M:%S}"
 
 
 class CommandPanel(QWidget):
@@ -444,15 +610,12 @@ class CommandPanel(QWidget):
     def __init__(self, history_rows: int = 4, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.strip = HistoryStrip(history_rows)
+        self._later = QTimer(self, singleShot=True, interval=_TOGETHER_MS)
+        self._later.timeout.connect(self._show_later)
         self.input = CommandInput()
         self.send_button = QPushButton("Send")
         self.send_button.setToolTip("The same as Enter")
         self.send_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # the input keeps it
-        self.feedback = QLabel()
-        self.feedback.setWordWrap(True)
-        self.feedback.hide()
-        self._feedback_timer = QTimer(self, singleShot=True, interval=_FEEDBACK_MS)
-        self._feedback_timer.timeout.connect(self.feedback.hide)
 
         row = QHBoxLayout()
         row.addWidget(self.input, 1)
@@ -461,7 +624,6 @@ class CommandPanel(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.addWidget(self.strip)
-        layout.addWidget(self.feedback)
         layout.addLayout(row)
 
         self.strip.loaded.connect(self.load)
@@ -471,8 +633,10 @@ class CommandPanel(QWidget):
         self.send_button.clicked.connect(self.input.enter)
 
     def set_project(self, catalog: Callable[[], Catalog], history: History) -> None:
+        self.flush()
         self.input.catalog = catalog
         self.input.history = history
+        self.strip.clear_notes()  # they are about another project
         self.strip.show_entries(history.entries)
 
     def _submit(self, line: str, verbatim: bool) -> None:
@@ -488,10 +652,31 @@ class CommandPanel(QWidget):
         """The command was sent."""
         self.remember(command)
         self.input.clear()
-        self.feedback.hide()
 
-    def remember(self, command: str) -> None:
-        self.input.history.add(command)
+    def remember(self, command: str, script: str = "") -> None:
+        """A script can send many commands in a short time: they are shown and stored together."""
+        self.input.history.add(command, script, save=not script)
+        if not script:
+            self._later.stop()
+            self.strip.show_entries(self.input.history.entries)
+        elif not self._later.isActive():
+            self._later.start()
+
+    def flush(self) -> None:
+        """Show and store what a script has sent so far."""
+        if self._later.isActive():
+            self._later.stop()
+            self._show_later()
+
+    def _show_later(self) -> None:
+        self.input.history.save()
+        self.strip.show_entries(self.input.history.entries)
+
+    def clear_history(self, scripts_only: bool = False) -> None:
+        self._later.stop()
+        self.input.history.clear(scripts_only)
+        if not scripts_only:
+            self.strip.clear_notes()
         self.strip.show_entries(self.input.history.entries)
 
     def load(self, entry: str) -> None:
@@ -508,13 +693,6 @@ class CommandPanel(QWidget):
             self.add_requested.emit(command)
 
     def show_error(self, text: str) -> None:
-        """The command stays in the input."""
-        self._show(f"⚠ {text}")
-
-    def show_info(self, text: str) -> None:
-        self._show(text)
-
-    def _show(self, text: str) -> None:
-        self.feedback.setText(text)
-        self.feedback.show()
-        self._feedback_timer.start()
+        """Below the last command. What was typed stays in the input."""
+        self.flush()  # it belongs below the command that was sent last
+        self.strip.add_note(text)
