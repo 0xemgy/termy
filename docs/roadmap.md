@@ -140,6 +140,7 @@ Requests of the user, 2026-12-12.
 - ☑ Fewer settings, F1 to F12 by position, Snapshots menu instead of the sidebar, no margin (ADR-035)
 - ☑ Command manager: only alias and command, undo, clipboard, rows can be dragged
 - ☑ Paused display and snapshots in the status bar (ADR-031); commands of another day with date and time
+- ☑ The connection goes on during a playback (ADR-036)
 - ☑ Demo device over CAN, termy on a net, with a script running
 - ☐ Tried by the user, also with the real device
 
@@ -155,10 +156,12 @@ Not verified yet: bus-off and unplugging on a net.
 ---
 
 ## Open questions
-- **D36:** A project with a PCAN net can't connect when termy is started from the start menu, because the net needs the option
-  `--pcan-nets` (ADR-026). How should the installed termy get it?
+None.
 
 ## Resolved (user, 2026-12-12)
+- **Nets in the installed termy:** the user adds `--pcan-nets FOLDER` to the shortcut by hand; no setting (D36, ADR-026).
+- **Playback while connected:** the connection goes on, and so does a running recording (D37, ADR-036).
+- **Snapshots of a playback:** stored with the open project, marked with file and time of the recording (D38, ADR-036).
 - **Times of another day:** month, day and time, e.g. `12-11 14:03:22`; the tooltip has the year (D27).
 - **Paused display and snapshot:** shown in the status bar (D28, ADR-031).
 - **Size of the window:** fixed by its content (D29, ADR-032).

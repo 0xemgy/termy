@@ -347,9 +347,10 @@ termy, at most the last second is missing; an incomplete last line is left out w
   region, a sequence or character that is still incomplete). A replay therefore ends on the same screen. A property test
   checks this for random data. The scrollback from before the start is not part of it.
 - **A command that was sent only in part** over CAN is not recorded as `tx`.
-- **Playback** runs on a screen of its own, through the same parser. It ends the connection after asking, and nothing can be
-  sent meanwhile. Speed only changes the timer. Stepping goes to the next event that can change the screen. Jumping back
-  replays from the start.
+- **Playback** runs on a screen of its own, through the same parser. A connection, a running script and a
+  running recording go on, and what arrives goes into the live screen; the user can't send anything meanwhile (ADR-036).
+  Speed only changes the timer. Stepping goes to the next event that can change the screen. Jumping back replays from the
+  start.
 - **Snapshots** are shown from the file, because one before a clear lies in the middle of an event.
 - **Damaged** lines are skipped with a message; a damaged event ends the playback with a message.
 
@@ -360,7 +361,7 @@ as complete.
 
 **Snapshots outside recordings** (ADR-025): Take Snapshot always stores the screen as shown in
 `termy home\snapshots\<project id>\<YYYYMMDD-HHMMSS-ffffff>.json` (`termy-snapshot`, version 1, with time, reason, whether it
-is also in a recording, and the snapshot data). Automatic snapshots of a recording are stored there too.
+is also in a recording, and the snapshot data; `source` names file and time if it was taken from a playback). Automatic snapshots of a recording are stored there too.
 The Snapshots menu lists them, newest first; copied or saved, they become text or HTML.
 
 ## 10. Risks

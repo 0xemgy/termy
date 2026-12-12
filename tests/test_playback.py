@@ -12,11 +12,14 @@ from typing import Any
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QGuiApplication
 from pytestqt.qtbot import QtBot
 
+from termy.core.commands import Catalog, Command
 from termy.core.project import Project, ProjectFile, SnapshotConfig
 from termy.core.recording import Recording, load_recording
+from termy.core.scripts import Script, Step
+from termy.core.snapshots import SnapshotStore
 from termy.term.screen import Screen
 from termy.term.snapshot import dump_snapshot
 from termy.transport.base import CanFrame, RxChunk, State, Transport
@@ -406,8 +409,9 @@ def test_playback_shows_what_was_seen_and_returns_to_the_live_screen(
     monkeypatch.setattr(window, "ask", lambda text: True)
     window.open_recording(path)
     assert window.player is not None
-    assert window.controller.state is State.DISCONNECTED
+    assert path.name in window.windowTitle()
     assert not window.command_panel.isEnabled()
+    assert not window.command_buttons.isEnabled()
     assert not window.connect_action.isEnabled()
     assert not window.connection_settings_action.isEnabled()
     assert window.playback_bar.isVisible()
@@ -421,25 +425,124 @@ def test_playback_shows_what_was_seen_and_returns_to_the_live_screen(
     assert window.player is None
     assert window.terminal.model is window._screen
     assert window.command_panel.isEnabled()
-    assert window.connect_action.isEnabled()
+    assert path.name not in window.windowTitle()
     assert not window.playback_bar.isVisible()
 
 
-def test_playback_asks_before_it_ends_the_connection(
-    window: MainWindow, monkeypatch: pytest.MonkeyPatch
+def test_the_connection_goes_on_during_a_playback(
+    window: MainWindow, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = record(window)
-    monkeypatch.setattr(window, "ask", lambda text: False)
+    device = window.controller._transport
+    assert isinstance(device, Device)
+    sent: list[bytes] = []
+    monkeypatch.setattr(device, "send", lambda data: sent.append(data) or True)
+    monkeypatch.setattr(window, "ask", lambda text: pytest.fail("there is nothing to ask"))
+    window.set_commands(Catalog([Command("status")]))
     window.open_recording(path)
-    assert window.player is None
+    assert window.player is not None
     assert window.controller.state is State.CONNECTED
+    assert "connected to" in window._connection_summary.text()
+    assert window.disconnect_action.isEnabled()
+
+    shown = dump_snapshot(window.player.screen)
+    device.says(b"\x1b[2J\x1b[Hmeanwhile")
+    assert dump_snapshot(window.player.screen) == shown
+    assert window.terminal.model is window.player.screen
+
+    window.activateWindow()
+    qtbot.waitUntil(window.isActiveWindow)
+    qtbot.keyClick(window, Qt.Key.Key_F1)
+    window.set_commands(window.project.commands)  # makes new shortcuts
+    qtbot.keyClick(window, Qt.Key.Key_F1)
+    assert sent == [], "a key must not send to a device that is not shown"
+
+    window.close_playback()
+    assert window.controller.state is State.CONNECTED
+    assert window.terminal.model.text[0].rstrip() == "meanwhile"
+    qtbot.keyClick(window, Qt.Key.Key_F1)
+    assert len(sent) == 1
 
 
-def test_no_playback_while_recording_and_no_bad_files(window: MainWindow, tmp_path: Path) -> None:
+def test_a_script_goes_on_during_a_playback(
+    window: MainWindow, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = record(window)
+    sent: list[bytes] = []
+    monkeypatch.setattr(window.controller._transport, "send", lambda data: sent.append(data) or True)
+    window.run_script(Script("poll", (Step("one", 100), Step("two"))))
+    window.open_recording(path)
+    assert window.stop_script_button.isEnabled()
+    qtbot.waitUntil(lambda: len(sent) == 2)
+    window.close_playback()
+
+
+def test_a_connection_that_is_lost_during_a_playback(window: MainWindow) -> None:
+    path = record(window)
+    window.open_recording(path)
+    window.controller.disconnect_from()
+    assert window.player is not None
+    assert "Not connected" in window._connection_summary.text()
+    assert not window.connect_action.isEnabled()
+    window.close_playback()
+    assert window.connect_action.isEnabled()
+
+
+def test_a_recording_goes_on_during_a_playback(window: MainWindow) -> None:
+    path = record(window)
+    device = window.controller._transport
+    assert isinstance(device, Device)
     window.start_recording()
-    window.open_recording(tmp_path / "missing")
-    assert "Stop the recording" in "\n".join(window.command_panel.strip.notes)
+    window.open_recording(path)
+    assert window.player is not None
+    assert window.controller.recording_now
+    assert enabled(window._start_action, window._pause_action, window._stop_action) == [False, True, True]
+    device.says(b"\x1b[2J\x1b[Hmeanwhile")
+    window.terminal.clear_terminal()  # only what is played
+    window.close_playback()
+    device.says(b" and after")
+    seen = dump_snapshot(window._screen)
     window.stop_recording()
+    assert window.last_recording is not None
+    recording = load_recording(window.last_recording)
+    assert "clear" not in kinds(recording)
+    player = Player(recording)
+    player.seek(len(recording.events))
+    assert dump_snapshot(player.screen) == seen
+    assert line(player) == "meanwhile and after"
+
+
+def test_a_snapshot_of_a_playback(window: MainWindow) -> None:
+    path = record(window)
+    device = window.controller._transport
+    assert isinstance(device, Device)
+    window.start_recording()
+    window.open_recording(path)
+    player = window.player
+    assert player is not None
+    player.next_snapshot()
+    shown = dump_snapshot(player.screen)
+    device.says(b"\x1b[2J\x1b[Hlive")
+    assert window.snapshots.take_action.isEnabled()
+    window.snapshots.take_action.trigger()
+    taken = next(s for s in window.snapshots.store.snapshots if s.source)
+    assert taken.screen == shown
+    assert not taken.recorded
+    assert taken.source == f"{path.name} at {format_time(player.time, True)}"
+    assert taken.source in QGuiApplication.clipboard().text()
+    assert taken.path is not None
+    stored = SnapshotStore(taken.path.parent).snapshots
+    assert taken.source in [s.source for s in stored]
+    window.close_playback()
+    window.show_snapshot(taken)
+    assert "from recording" in window._banner_text.text()
+    assert path.name in window.banner.toolTip()
+    window.stop_recording()
+    assert window.last_recording is not None
+    assert "manual" not in whys(load_recording(window.last_recording))
+
+
+def test_a_bad_file_is_not_played(window: MainWindow, tmp_path: Path) -> None:
     window.open_recording(tmp_path / "missing")
     assert "could not be read" in "\n".join(window.command_panel.strip.notes)
     assert window.player is None

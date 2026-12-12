@@ -122,6 +122,7 @@ class MainWindow(QMainWindow):
         self.playback_bar.export_requested.connect(self._export_snapshots)
         self.addToolBar(self.playback_bar)
         self.player: Player | None = None
+        self._played = ""  # file name of the recording
         self.last_recording: Path | None = None
         self._build_status_bar()
         self._build_menus()
@@ -140,8 +141,8 @@ class MainWindow(QMainWindow):
         # First: clearing and resizing are meant for the live screen, also while the display is paused.
         self.terminal.cleared.connect(self.go_live)
         self.terminal.resized.connect(lambda *_: self.go_live())
-        self.terminal.cleared.connect(lambda: self.controller.note("clear"))
-        self.terminal.resized.connect(lambda cols, rows: self.controller.note("resize", cols=cols, rows=rows))
+        self.terminal.cleared.connect(lambda: self._note_change("clear"))
+        self.terminal.resized.connect(lambda cols, rows: self._note_change("resize", cols=cols, rows=rows))
         self.command_panel.submitted.connect(self._on_submitted)
         self.command_panel.input.clear_terminal.connect(self.terminal.clear_terminal)
         self.command_panel.add_requested.connect(self._add_to_catalog)
@@ -363,7 +364,7 @@ class MainWindow(QMainWindow):
         if not self.file.read_only and self.file.path.exists():
             self.settings.add_recent(self.file.path)
         project, config = self.project, self.project.terminal
-        self.setWindowTitle(f"{self.file.path.name} – {self.file.path.parent} – termy")
+        self._show_title()
         self._screen.set_scrollback(config.scrollback)
         if (config.cols, config.rows) != (self._screen.cols, self._screen.rows):
             self.terminal.resize_screen(config.cols, config.rows)
@@ -377,6 +378,10 @@ class MainWindow(QMainWindow):
         self._show_commands()
         self._show_scripts()
 
+    def _show_title(self, recording: str = "") -> None:
+        played = f"▶ {recording} – " if recording else ""
+        self.setWindowTitle(f"{played}{self.file.path.name} – {self.file.path.parent} – termy")
+
     def _show_commands(self) -> None:
         """The catalog has changed. Shortcuts that can't be used are reported, not dropped silently."""
         self.command_buttons.set_commands(self.project.commands)
@@ -387,6 +392,7 @@ class MainWindow(QMainWindow):
         for key, command in self.project.commands.keys:
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.setAutoRepeat(False)  # holding the key must not send again and again
+            shortcut.setEnabled(self.player is None)
             use = self._send_at_once if command.key_sends else self.command_panel.load
             shortcut.activated.connect(lambda use=use, text=command.command: use(text))
             self._shortcuts.append(shortcut)
@@ -537,6 +543,11 @@ class MainWindow(QMainWindow):
         if self.controller.start_recording(path, header, self.project.snapshots):
             self.last_recording = path
 
+    def _note_change(self, kind: str, **fields: Any) -> None:
+        """A change of the live screen by the user; one of a playback's screen is not recorded."""
+        if self.player is None:
+            self.controller.note(kind, **fields)
+
     def _toggle_pause(self) -> None:
         if recorder := self.controller.recorder:
             if recorder.paused:
@@ -553,8 +564,7 @@ class MainWindow(QMainWindow):
         recorder = self.controller.recorder
         for action in (self._pause_action, self._stop_action):
             action.setEnabled(recorder is not None)
-        can_take = self.player is None and self.view != SNAPSHOT
-        self.snapshots.take_action.setEnabled(can_take)
+        self.snapshots.take_action.setEnabled(self.view != SNAPSHOT)
         self._start_action.setEnabled(recorder is None and self.player is None)
         self._save_recording_action.setEnabled(self.last_recording is not None)
         self._pause_action.setText("&Resume" if recorder and recorder.paused else "&Pause")
@@ -594,16 +604,14 @@ class MainWindow(QMainWindow):
             self.open_recording(Path(path))
 
     def open_recording(self, path: Path) -> None:
-        """Nothing can be sent during a playback: the screen is not that of the device."""
-        if self.controller.recorder:
-            self.command_panel.show_error("Stop the recording before you open another one.")
-            return
+        """The connection and a running recording go on underneath (ADR-036).
+
+        The user can't send anything meanwhile: the screen is not that of the device.
+        """
         try:
             recording = load_recording(path)
         except RecordingError as e:
             self.command_panel.show_error(str(e))
-            return
-        if not self._leave_connection():
             return
         self.close_playback()
         self.go_live()
@@ -614,7 +622,8 @@ class MainWindow(QMainWindow):
         self.playback_bar.set_player(self.player)
         self._set_live(False)
         self.player.seek(1)  # the state at the start
-        self._connection_summary.setText(f"▶ {path.name}")
+        self._played = path.name
+        self._show_title(path.name)
         if recording.skipped:
             self.command_panel.show_error(f"{recording.skipped} lines of {path.name} could not be read.")
 
@@ -627,13 +636,15 @@ class MainWindow(QMainWindow):
         self.playback_bar.set_player(None)
         self.terminal.set_model(self._screen)
         self._set_live(True)
-        self._on_state(self.controller.state)
+        self._show_title()
         self.command_panel.input.setFocus()
 
     def _set_live(self, live: bool) -> None:
-        """During a playback nothing can be connected or sent."""
+        """During a playback the user can't connect or send. A connection and a running script go on."""
         self.command_panel.setEnabled(live)
         self.command_buttons.setEnabled(live)
+        for shortcut in self._shortcuts:
+            shortcut.setEnabled(live)
         self._show_connection()
         self._show_script()
         self.playback_bar.setVisible(not live)
@@ -714,6 +725,8 @@ class MainWindow(QMainWindow):
         self.snapshots.show_current(shown)
         self.banner.setVisible(self.view != LIVE)
         self.banner.setStyleSheet(f"#banner {{ background: {color}; }} QLabel {{ color: white; }}")
+        if shown and shown.source:
+            tip = f"{shown.source}\n{tip}"
         self.banner.setToolTip(f"{text}\n{tip}" if text else "")  # a small window cuts the text off
         self._banner_text.setText(text)
         self.banner_button.setText(button)
@@ -727,13 +740,17 @@ class MainWindow(QMainWindow):
 
     def take_snapshot(self) -> None:
         """Of the screen as it is shown, also without a recording (user, 2026-12-03). Into the menu and the
-        clipboard; into the recording as well, if one is running."""
-        if self.player is not None or self.view == SNAPSHOT:
+        clipboard; into the recording as well, if one is running and the live screen is shown."""
+        if self.view == SNAPSHOT:
             return
-        recorded = self.controller.recording_now and self.view == LIVE
-        self.controller.take_snapshot()
+        recorded, source = False, ""
+        if self.player:
+            source = f"{self._played} at {format_time(self.player.time, True)}"
+        else:
+            recorded = self.controller.recording_now and self.view == LIVE
+            self.controller.take_snapshot()
         taken = datetime.now().astimezone()
-        snapshot = Snapshot(taken, "manual", dump_snapshot(self.terminal.model), recorded)
+        snapshot = Snapshot(taken, "manual", dump_snapshot(self.terminal.model), recorded, source=source)
         self.snapshots.store.add(snapshot)
         self.snapshots.copy(snapshot)
         self.show_info(f"Snapshot {when(taken)} taken and copied to the clipboard")

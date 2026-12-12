@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -30,6 +30,7 @@ class Snapshot:
     screen: dict[str, Any]  # as `dump_snapshot` makes it
     recorded: bool = False  # also part of a recording
     path: Path | None = None  # where it is stored
+    source: str = ""  # taken from a playback: file and time in the recording
 
     @property
     def automatic(self) -> bool:
@@ -37,7 +38,8 @@ class Snapshot:
 
     @property
     def reason(self) -> str:
-        return REASONS.get(self.why, self.why) + (", recorded" if self.recorded else "")
+        played = ", from recording" if self.source else ""
+        return REASONS.get(self.why, self.why) + (", recorded" if self.recorded else "") + played
 
 
 class SnapshotStore:
@@ -59,10 +61,11 @@ class SnapshotStore:
                     "taken": snapshot.taken.isoformat(timespec="milliseconds"),
                     "why": snapshot.why,
                     "recorded": snapshot.recorded,
+                    **({"source": snapshot.source} if snapshot.source else {}),
                     "screen": snapshot.screen,
                 }
                 write_atomically(path, json.dumps(data, ensure_ascii=False))
-                snapshot = Snapshot(snapshot.taken, snapshot.why, snapshot.screen, snapshot.recorded, path)
+                snapshot = replace(snapshot, path=path)
             except OSError as e:
                 log.warning("snapshot could not be stored in %s: %s", self.folder, e)
         self.snapshots.insert(0, snapshot)
@@ -111,6 +114,7 @@ def _snapshot(data: Any, path: Path) -> Snapshot:
         data["screen"],
         bool(data.get("recorded")),
         path,
+        str(data.get("source") or ""),
     )
 
 

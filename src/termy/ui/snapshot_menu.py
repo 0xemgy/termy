@@ -26,7 +26,8 @@ def when(taken: datetime) -> str:
 
 def header(project: str, s: Snapshot) -> str:
     size = f"{s.screen.get('cols', '?')}\N{MULTIPLICATION SIGN}{s.screen.get('rows', '?')}"
-    return f"{project}, {s.taken.astimezone():%Y-%m-%d %H:%M:%S}, {s.reason}, {size}"
+    source = f" {s.source}" if s.source else ""
+    return f"{project}, {s.taken.astimezone():%Y-%m-%d %H:%M:%S}, {s.reason}{source}, {size}"
 
 
 def as_text(project: str, s: Snapshot) -> str:
@@ -106,7 +107,7 @@ class SnapshotMenu(QMenu):
 
     def _entry(self, s: Snapshot, menu: QMenu) -> QAction:
         first = next((line.strip() for line in snapshot_text(s.screen) if line.strip()), "(empty)")
-        reason = f"  {s.reason}" if s.automatic else ""
+        reason = f"  {s.reason}" if s.automatic or s.source else ""
         action = menu.addAction(f"{when(s.taken)}{reason}  {first[:_PREVIEW]}".replace("&", "&&"))
         action.setCheckable(True)
         action.setChecked(s is self.current)

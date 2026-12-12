@@ -131,6 +131,8 @@ A script sends several commands one after the other, with a wait after each.
 - The **Snapshots** menu lists the project's snapshots, newest first. Click one to see it full size in the terminal; Esc or
   **Back to Live** returns. The one that is shown can be copied, saved as `.txt` or `.html`, and deleted. They are kept in
   `TERMY_HOME\snapshots` until you delete them.
+- It also works while you look at a recording. The snapshot then names the file and the time in the recording; a recording that
+  is running doesn't get it.
 - Snapshots that a recording takes by itself are in the submenu **From Recordings**.
 
 ## Recording and playback
@@ -139,8 +141,8 @@ A script sends several commands one after the other, with a wait after each.
 - **Snapshots** are taken before the device clears the screen, when it has been silent for a second, and after a marker
   sequence; see **File > Project Settings**. They are detected moments, not proof that the device has finished.
 - **Open Recording** plays it: play and pause, single events, previous and next snapshot, speed from 0.1x to max, jump with
-  the slider, export of all snapshots as text with project and times. It ends the connection, and nothing can
-  be sent until you close it.
+  the slider, export of all snapshots as text with project and times. A connection, a running script and
+  a running recording go on in the background; you can't send anything until you close the playback.
 - `examples/demo.termyrec` is a recording of the demo device.
 - Recordings contain everything, including passwords. The format is described in `docs/architecture.md` §9.
 

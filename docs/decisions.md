@@ -38,6 +38,13 @@ Statuses:
 | 027 | The connection is in the menu and a dialog, not in a tool bar | Accepted |
 | 028 | Scripts: commands with waits, stored in the project | Accepted |
 | 029 | Commands as buttons at the bottom, no command sidebar | Accepted |
+| 030 | An installer for the Windows program | Accepted |
+| 031 | Nothing that comes and goes changes the layout | Accepted |
+| 032 | The content determines the size of the window | Accepted |
+| 033 | The history shows more and is easier to use | Accepted |
+| 034 | No origin mode | Accepted |
+| 035 | Fewer settings, no sidebar | Accepted |
+| 036 | The connection goes on during a playback | Accepted |
 
 ## Deviations from the spec
 
@@ -626,3 +633,22 @@ semantics stay.
   was disabled is enabled again.
 - Moving, adding in between or deleting a command changes the keys of those after it.
 - There is no search in snapshots any more, and only one can be copied or saved at a time.
+
+## ADR-036: The connection goes on during a playback
+**Status:** Accepted, 2026-12-12 (user).
+
+**Decision**
+- Opening a recording doesn't end the connection and asks nothing. What arrives goes into the live screen, which is shown
+  again after closing the playback. A running script goes on too and can be stopped.
+- So does a running recording (D37). Clearing the screen of the playback is not recorded.
+- Take Snapshot takes the screen of the playback (D38). It is stored with the project that is open, with the file and the time in
+  the recording, and never goes into a running recording.
+- The command line, the command buttons, F1 to F12 and the scripts are disabled meanwhile.
+- The status bar keeps showing the connection; the name of the recording is in the title of the window.
+
+**Why**
+- The playback has a screen of its own anyway, as has a paused display (ADR-023).
+
+**Consequences**
+- The keys have to be disabled explicitly: they would send to a device that is not shown.
+- A lost connection can be opened again only after closing the playback.
