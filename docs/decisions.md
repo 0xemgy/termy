@@ -47,6 +47,7 @@ Statuses:
 | 036 | The connection goes on during a playback | Accepted |
 | 037 | Quiet status bar, one settings window, fewer menus | Accepted |
 | 038 | No local echo, no choice of encoding, only manual snapshots | Accepted |
+| 039 | Python 3.11 or newer | Accepted |
 
 ## Deviations from the spec
 
@@ -699,3 +700,13 @@ semantics stay.
   in Latin-1 or CP437 is shown with replacement characters.
 - Older recordings are played as before, with their encoding, echo and automatic snapshots. Automatic snapshots that are
   already stored stay in the submenu From Recordings until they are deleted.
+
+## ADR-039: Python 3.11 or newer
+**Status:** Accepted, 2026-12-13 (user, D44). Supersedes the minimum of 3.10 in ADR-013 and the spec.
+
+**Why**
+- Newer versions of coverage, hypothesis and import-linter need 3.11, so Dependabot failed every time.
+- The Windows program has its own Python; only those who start termy from source need a newer one.
+
+**Consequences**
+- CI runs the tests with 3.11 and 3.14.

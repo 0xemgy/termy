@@ -3,7 +3,7 @@ name = "termy"
 version = "0.0.1"
 description = "VT100 terminal with an integrated command line for embedded devices, over PCAN and TCP/IP."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
@@ -34,7 +34,7 @@ exe = [
 
 [tool.ruff]
 line-length = 110
-target-version = "py310"
+target-version = "py311"
 src = ["src", "tests", "bench", "tools"]
 
 [tool.ruff.lint]
@@ -47,7 +47,7 @@ ignore = [
 [tool.pyright]
 include = ["src", "tests", "bench", "tools"]
 typeCheckingMode = "standard"
-pythonVersion = "3.10"
+pythonVersion = "3.11"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

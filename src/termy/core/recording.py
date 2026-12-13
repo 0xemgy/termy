@@ -6,7 +6,7 @@ import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +31,7 @@ class Recorder:
         self._paused_at: int | None = None
         self._paused = 0  # ns in all pauses so far
         self._file = path.open("x", encoding="utf-8", newline="\n")  # never overwrites
-        started = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        started = datetime.now(UTC).isoformat(timespec="milliseconds")
         self._write({"schema": SCHEMA, "version": VERSION, "started": started, **header})
 
     @property

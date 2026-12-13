@@ -9,7 +9,7 @@ A VT100 terminal with an integrated command line for embedded devices, over PCAN
 **State:** early development. It works over TCP, and over CAN with a real device.
 
 ## Requirements
-- Windows. From source: Python 3.10 or newer and [uv](https://docs.astral.sh/uv/), which installs the dependencies
+- Windows. From source: Python 3.11 or newer and [uv](https://docs.astral.sh/uv/), which installs the dependencies
   (PySide6-Essentials, python-can). Developed with Python 3.14.
 - For CAN: a PEAK adapter with driver and PCAN-Basic (64 bit). Developed with PCAN-Basic 4.7.1 and classic PCAN-USB adapters.
 

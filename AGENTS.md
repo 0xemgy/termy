@@ -41,7 +41,7 @@ Windows first. It belongs to the **toolsy** suite (plotty, dashy, ...), so follo
   (`tests/conftest.py`), because the user keeps the editor on the other one.
 - `uv run python bench/bench_terminal.py`: throughput.
 - `uv run ruff check`, `uv run ruff format`, `uv run pyright`, `uv run lint-imports`: all must be clean.
-  GitHub checks the same on Windows with Python 3.10 and 3.14 (`.github/workflows/ci.yml`), and that the coverage is at least
+  GitHub checks the same on Windows with Python 3.11 and 3.14 (`.github/workflows/ci.yml`), and that the coverage is at least
   93 %: `uv run coverage run -m pytest -m "not hardware"`, then `uv run coverage report`.
 
 ## Conventions

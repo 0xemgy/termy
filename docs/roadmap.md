@@ -162,6 +162,7 @@ Not verified yet: bus-off and unplugging on a net.
 None.
 
 ## Resolved (user, 2026-12-13)
+- **Oldest Python:** 3.11 instead of 3.10 (D44, ADR-039).
 - **Commands of another year:** only the date, with the year; the time is in the tooltip (D39).
 - **TCP in the status bar:** details under the mouse, no load (D40); later the same day: TX and RX always visible, also for CAN.
 - **Menu Tools:** renamed to Recording; Snapshots stays a menu of its own (D41).
