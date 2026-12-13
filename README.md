@@ -19,9 +19,9 @@
 | src/termy/core/scripts.py           |       40 |        1 |       14 |        1 |     96% |        42 |
 | src/termy/core/snapshots.py         |       76 |        4 |       14 |        2 |     93% |69-70, 76-\>78, 78-\>75, 81-82 |
 | src/termy/term/\_\_init\_\_.py      |        0 |        0 |        0 |        0 |    100% |           |
-| src/termy/term/parser.py            |      123 |        0 |       58 |        1 |     99% | 131-\>133 |
+| src/termy/term/parser.py            |      123 |        0 |       58 |        2 |     99% |122-\>127, 131-\>133 |
 | src/termy/term/replay.py            |       26 |        0 |       14 |        0 |    100% |           |
-| src/termy/term/screen.py            |      382 |        8 |      134 |       10 |     96% |81, 234, 271, 309-\>exit, 374-\>exit, 386, 414-417, 433, 434-\>exit, 441-\>exit |
+| src/termy/term/screen.py            |      382 |        6 |      134 |       10 |     97% |81, 234, 271, 309-\>exit, 374-\>exit, 386, 415, 433, 434-\>exit, 441-\>exit |
 | src/termy/term/selection.py         |       70 |        1 |       20 |        1 |     98% |        36 |
 | src/termy/term/snapshot.py          |       74 |        1 |       22 |        1 |     98% |        45 |
 | src/termy/transport/\_\_init\_\_.py |        2 |        0 |        0 |        0 |    100% |           |
@@ -50,7 +50,7 @@
 | src/termy/ui/shortcuts.py           |       22 |       12 |        4 |        0 |     38% |48-63, 67-70 |
 | src/termy/ui/snapshot\_menu.py      |      127 |       10 |       32 |        2 |     90% |130-\>exit, 135-141, 149-151, 163-\>exit |
 | src/termy/ui/terminal\_widget.py    |      394 |        8 |       86 |        6 |     97% |74-75, 146-\>150, 235-\>234, 239-\>241, 401, 442, 444, 481-483 |
-| **TOTAL**                           | **5870** |  **244** | **1312** |  **110** | **94%** |           |
+| **TOTAL**                           | **5870** |  **242** | **1312** |  **111** | **95%** |           |
 
 
 ## Setup coverage badge
