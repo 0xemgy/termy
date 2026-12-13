@@ -14,7 +14,7 @@ metadata = [
 a = Analysis(
     [str(root / "src" / "termy" / "__main__.py")],
     pathex=[str(root / "src")],
-    datas=[*metadata, (str(root / "examples"), "examples")],
+    datas=[*metadata, (str(root / "examples"), "examples"), (str(root / "LICENSE"), ".")],
     excludes=["tkinter"],
 )
 exe = EXE(PYZ(a.pure), a.scripts, exclude_binaries=True, name="termy", console=False)

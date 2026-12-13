@@ -144,6 +144,7 @@ Requests of the user, 2026-12-12.
 - ☑ Demo device over CAN, termy on a net, with a script running
 - ☑ Quiet status bar, traffic of TCP, one settings window, fewer menus (ADR-037)
 - ☑ No local echo, encoding and automatic snapshots (ADR-038)
+- ☑ MIT licence, CI on Windows with coverage and badges
 - ☐ Tried by the user, also with the real device
 
 Not verified yet: bus-off and unplugging on a net.

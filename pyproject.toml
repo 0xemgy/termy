@@ -2,7 +2,10 @@
 name = "termy"
 version = "0.0.1"
 description = "VT100 terminal with an integrated command line for embedded devices, over PCAN and TCP/IP."
+readme = "README.md"
 requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "PySide6-Essentials>=6.10",
     "python-can>=4.6,<5",
@@ -17,6 +20,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "coverage[toml]>=7.10",
     "ruff>=0.8",
     "pyright>=1.1.390",
     "pytest>=8.3",
@@ -52,6 +56,19 @@ addopts = "-ra"
 markers = [
     "hardware: needs two PCAN adapters on one terminated bus; skipped when they are not connected",
 ]
+
+[tool.coverage.run]
+source = ["src"]
+branch = true
+relative_files = true  # needed by python-coverage-comment-action in CI
+
+[tool.coverage.paths]
+source = ["src", "*/src", '*\src']  # measured on Windows, reported on Linux
+
+[tool.coverage.report]
+fail_under = 93  # without PCAN adapters
+show_missing = true
+exclude_also = ['if __name__ == "__main__":', "raise NotImplementedError"]
 
 # Enforces the layering rules from docs/architecture.md section 2.
 [tool.importlinter]

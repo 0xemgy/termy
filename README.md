@@ -1,5 +1,9 @@
 # termy
 
+[![CI](https://github.com/0xemgy/termy/actions/workflows/ci.yml/badge.svg)](https://github.com/0xemgy/termy/actions/workflows/ci.yml)
+[![Coverage](https://raw.githubusercontent.com/0xemgy/termy/python-coverage-comment-action-data/badge.svg)](https://github.com/0xemgy/termy/tree/python-coverage-comment-action-data)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A VT100 terminal with an integrated command line for embedded devices, over PCAN and TCP/IP. Part of the toolsy suite.
 
 **State:** early development. It works over TCP, and over CAN with a real device.
@@ -187,3 +191,6 @@ unplug the adapter and plug it in again.
 - Classic CAN only.
 - The bus load does not include error frames and repeated frames.
 - An adapter can stay in bus-off even after a reset (`docs/pcan.md`).
+
+## License
+[MIT](LICENSE). The Windows program also contains libraries with their own licences, e.g. PySide6 and python-can (LGPL).

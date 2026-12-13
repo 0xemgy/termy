@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [main, ci]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: windows-latest  # pyright has to see the Windows parts of the libraries
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.14"
+          enable-cache: true
+      - run: uv sync --locked  # fails if uv.lock is out of date
+      - run: uv run ruff check --output-format github
+      - run: uv run ruff format --check
+      - run: uv run pyright
+      - run: uv run lint-imports
+
+  test:
+    name: test (windows-latest, Python ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.14"]  # oldest supported and newest
+    runs-on: windows-latest  # termy is for Windows
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run coverage run -m pytest -m "not hardware"  # there is no PCAN adapter
+      - name: Coverage table in the job summary
+        shell: bash
+        run: uv run coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+      - run: uv run coverage report  # fails below fail_under in pyproject.toml
+      - name: Store the coverage data for the coverage job
+        if: matrix.python == '3.14'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-data
+          path: .coverage
+          include-hidden-files: true
+
+  # Coverage comment on pull requests and the README badge, without an external service.
+  # On pushes to main the action stores the badge in the python-coverage-comment-action-data
+  # branch. Pull requests from forks get a read-only token: the action then writes the
+  # comment to a file, uploaded here and posted by coverage-comment.yml.
+  # The action needs Linux, so it gets the data that was measured on Windows.
+  coverage:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # push the badge data to the python-coverage-comment-action-data branch
+      pull-requests: write  # post and update the coverage comment
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: coverage-data
+          path: windows
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.14"
+          enable-cache: true
+      - run: uv run --locked --only-group dev coverage combine windows/.coverage  # Windows paths to Linux paths
+      - id: coverage_comment
+        uses: py-cov-action/python-coverage-comment-action@v4.7
+        with:
+          GITHUB_TOKEN: ${{ github.token }}
+          MINIMUM_GREEN: 90
+          MINIMUM_ORANGE: 75
+      - name: Store the comment for coverage-comment.yml (pull requests from forks)
+        if: steps.coverage_comment.outputs.COMMENT_FILE_WRITTEN == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: python-coverage-comment-action
+          path: python-coverage-comment-action.txt

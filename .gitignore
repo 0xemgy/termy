@@ -11,6 +11,7 @@ dist/
 .pytest_cache/
 .hypothesis/
 .import_linter_cache/
+.coverage*
 
 # Data produced at runtime
 *.termyrec
