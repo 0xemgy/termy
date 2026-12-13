@@ -118,6 +118,8 @@ class ConnectionDialog(QDialog):
         self.show_can(project.can, loaded)
         self.host.setText(project.tcp.host)
         self.port.setValue(project.tcp.port)
+        self.timeout.setValue(project.tcp.timeout_ms)
+        self.auto_reconnect.setChecked(project.tcp.auto_reconnect)
         self.select(kind_of(project))
 
     def _can_page(self) -> QWidget:
@@ -174,10 +176,14 @@ class ConnectionDialog(QDialog):
     def _tcp_page(self) -> QWidget:
         self.host = QLineEdit()
         self.port = QSpinBox(minimum=1, maximum=65535)
+        self.timeout = QSpinBox(minimum=1, maximum=600_000, suffix=" ms")
+        self.auto_reconnect = QCheckBox("Connect again when the connection is lost")
         page = QWidget()
         form = QFormLayout(page)
         form.addRow("Host", self.host)
         form.addRow("Port", self.port)
+        form.addRow("Timeout", self.timeout)
+        form.addRow("Reconnect", self.auto_reconnect)
         return page
 
     # ------------------------------------------------------------------ identifiers
@@ -374,7 +380,13 @@ class ConnectionDialog(QDialog):
 
     def tcp(self) -> TcpConfig:
         """The settings shown. Raises ValueError without a host."""
-        return replace(self._old_tcp, host=self.host.text().strip(), port=self.port.value())
+        return replace(
+            self._old_tcp,
+            host=self.host.text().strip(),
+            port=self.port.value(),
+            timeout_ms=self.timeout.value(),
+            auto_reconnect=self.auto_reconnect.isChecked(),
+        )
 
     @property
     def kind(self) -> str:

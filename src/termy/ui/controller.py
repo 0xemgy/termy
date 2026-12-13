@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from termy.core.project import SnapshotConfig
 from termy.core.recording import Recorder
-from termy.core.refresh import RefreshDetector, parse_marker
 from termy.term.parser import Parser
 from termy.term.screen import Screen
 from termy.term.snapshot import dump_snapshot, dump_state
@@ -20,6 +19,16 @@ from termy.transport.base import RxChunk, State, Transport
 
 _TICK_MS = 250
 _FLUSH_TICKS = 4
+_ENCODING = "utf-8"  # recordings name it, so that older ones with another one can be played
+
+
+@dataclass
+class Traffic:
+    """Bytes of the stream since the connection was made."""
+
+    since: float  # monotonic
+    sent: int = 0
+    received: int = 0
 
 
 class Controller(QObject):
@@ -27,31 +36,22 @@ class Controller(QObject):
     state_changed = Signal(object)  # State
     error = Signal(str)
     recording_changed = Signal()  # started, paused, resumed, stopped, and while time passes
-    snapshot_recorded = Signal(str, object)  # why, screen data: a snapshot was written into the recording
 
-    def __init__(self, screen: Screen, encoding: str = "utf-8", parent: QObject | None = None) -> None:
+    def __init__(self, screen: Screen, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._screen = screen
-        self._encoding = encoding
-        self._local_echo = False
-        self._parser = Parser(screen, encoding)
+        self._parser = Parser(screen, _ENCODING)
         self._transport: Transport | None = None
+        self.traffic = Traffic(time.monotonic())
         self.recorder: Recorder | None = None
-        self._detector = RefreshDetector()
-        self._last_snapshot: dict[str, Any] = {}
         self._ticks = 0
         self._timer = QTimer(self, interval=_TICK_MS)
         self._timer.timeout.connect(self._tick)
-        screen.before_clear = self._before_clear
 
-    def configure(self, encoding: str, local_echo: bool) -> None:
-        self._encoding = encoding
-        self._local_echo = local_echo
-        self._new_parser()
-
-    def _new_parser(self) -> None:
-        self._parser = Parser(self._screen, self._encoding)
-        self.note("parser", encoding=self._encoding)
+    def new_parser(self) -> None:
+        """Forget a sequence that is not complete."""
+        self._parser = Parser(self._screen, _ENCODING)
+        self.note("parser", encoding=_ENCODING)
 
     @property
     def state(self) -> State:
@@ -63,10 +63,10 @@ class Controller(QObject):
         self._transport = transport
         transport.setParent(self)
         transport.received.connect(self._on_received)
-        transport.state_changed.connect(self.state_changed)
+        transport.state_changed.connect(self._on_state)
         transport.error.connect(self.error)
         # A sequence cut off by the previous connection must not swallow the new one's data.
-        self._new_parser()
+        self.new_parser()
         transport.open()
 
     def disconnect_from(self) -> None:
@@ -74,42 +74,38 @@ class Controller(QObject):
             transport, self._transport = self._transport, None
             transport.close()
             transport.received.disconnect(self._on_received)
-            transport.state_changed.disconnect(self.state_changed)
+            transport.state_changed.disconnect(self._on_state)
             transport.error.disconnect(self.error)
             transport.deleteLater()
             self.state_changed.emit(State.DISCONNECTED)
 
+    def _on_state(self, state: State) -> None:
+        if state is State.CONNECTED:
+            self.traffic = Traffic(time.monotonic())
+        self.state_changed.emit(state)
+
     def send(self, text: str) -> bool:
         """False: nothing was sent; the reason is emitted by `error`."""
         try:
-            data = text.encode(self._encoding)
+            data = text.encode(_ENCODING)
         except UnicodeEncodeError as e:
-            self.error.emit(f"{e.object[e.start]!r} does not exist in {self._encoding}. Nothing was sent.")
+            self.error.emit(f"{e.object[e.start]!r} can't be sent. Nothing was sent.")
             return False
         if self._transport is None:
             self.error.emit("Not connected. Nothing was sent.")
             return False
         if not self._transport.send(data):
             return False
+        self.traffic.sent += len(data)
         self._record(lambda r: r.data("tx", data))
-        if self._local_echo:
-            echoed = text.rstrip("\r\n").encode(self._encoding) + b"\r\n"
-            self._record(lambda r: r.data("echo", echoed))
-            self._parser.feed(echoed)
-            self.screen_changed.emit()
         return True
 
     def _on_received(self, chunk: RxChunk) -> None:
+        self.traffic.received += len(chunk.data)
         # Recorded first: an error in the terminal must not lose data.
         can = [[f"0x{f.can_id:X}", f.extended, f.timestamp, f.data.hex()] for f in chunk.frames]
         self._record(lambda r: r.data("rx", chunk.data, chunk.t_ns, **({"can": can} if can else {})))
-        if self.recording_now:
-            for part, marker in self._detector.split(chunk.data, time.monotonic()):
-                self._parser.feed(part)
-                if marker:
-                    self._snapshot("marker")
-        else:
-            self._parser.feed(chunk.data)
+        self._parser.feed(chunk.data)
         self.screen_changed.emit()
 
     # ------------------------------------------------------------------ recording
@@ -118,17 +114,13 @@ class Controller(QObject):
     def recording_now(self) -> bool:
         return self.recorder is not None and not self.recorder.paused
 
-    def start_recording(self, path: Path, header: dict[str, Any], snapshots: SnapshotConfig) -> bool:
+    def start_recording(self, path: Path, header: dict[str, Any]) -> bool:
         """False: the file can't be written; the reason is emitted by `error`."""
         try:
-            self.recorder = Recorder(path, {**header, "encoding": self._encoding})
+            self.recorder = Recorder(path, {**header, "encoding": _ENCODING})
         except OSError as e:
             self.error.emit(f"The recording can't be written: {e}")
             return False
-        self._detector = RefreshDetector(
-            snapshots.on_clear, snapshots.idle_ms / 1000, parse_marker(snapshots.marker)
-        )
-        self._last_snapshot = {}
         self._record_state()
         self._timer.start()
         self.recording_changed.emit()
@@ -156,7 +148,9 @@ class Controller(QObject):
 
     def take_snapshot(self) -> None:
         """Into the recording, if one is running. The window keeps its own snapshots also without."""
-        self._snapshot("manual")
+        if self.recording_now:
+            now = datetime.now().astimezone().isoformat(timespec="milliseconds")
+            self.note("snap", why="manual", at=now, screen=dump_snapshot(self._screen))
 
     def note(self, kind: str, **fields: Any) -> None:
         """Record something else that happened, e.g. a local change of the screen."""
@@ -173,27 +167,9 @@ class Controller(QObject):
 
     def _record_state(self) -> None:
         state = {"screen": dump_state(self._screen), "parser": self._parser.dump()}
-        self.note("state", encoding=self._encoding, **state)
-
-    def _snapshot(self, why: str) -> None:
-        """Automatic ones only if the screen has changed and is not empty."""
-        if not self.recording_now:
-            return
-        data = dump_snapshot(self._screen)
-        if why != "manual" and (data == self._last_snapshot or not any(data["lines"])):
-            return
-        self._last_snapshot = data
-        now = datetime.now().astimezone().isoformat(timespec="milliseconds")
-        self.note("snap", why=why, at=now, screen=data)
-        self.snapshot_recorded.emit(why, data)
-
-    def _before_clear(self) -> None:
-        if self.recording_now and self._detector.before_clear(time.monotonic()):
-            self._snapshot("clear")
+        self.note("state", encoding=_ENCODING, **state)
 
     def _tick(self) -> None:
-        if self.recording_now and self._detector.tick(time.monotonic()):
-            self._snapshot("idle")
         self._ticks += 1
         if self._ticks % _FLUSH_TICKS == 0:
             self._record(lambda r: r.flush())

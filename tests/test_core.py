@@ -304,15 +304,12 @@ FULL: dict[str, Any] = {
         "cols": 100,
         "rows": 30,
         "scrollback": 10,
-        "encoding": "latin-1",
         "font": "Consolas",
     },
     "transport": "can",
     "tcp": TCP,
     "can": CAN,
     "line_ending": "CR",
-    "local_echo": True,
-    "snapshots": {"on_clear": False, "idle_ms": 250, "marker": "\\x1b[6n", "x": 1},
     "commands": [
         {"command": "motor start", "alias": "start", "category": "Motor"},
         {"command": "digital_in set <name> <value>"},
@@ -339,9 +336,10 @@ def test_everything_survives_loading_and_saving(tmp_path: Path) -> None:
 
 def test_settings_of_older_versions_are_dropped(tmp_path: Path) -> None:
     data = FULL | {
-        "terminal": FULL["terminal"] | {"origin_mode": True},
+        "terminal": FULL["terminal"] | {"origin_mode": True, "encoding": "latin-1"},
         "tcp": FULL["tcp"] | {"rx_buffer": 1000},
-        "snapshots": FULL["snapshots"] | {"in_sidebar": False},
+        "local_echo": True,
+        "snapshots": {"on_clear": False, "idle_ms": 250, "marker": "\\x1b[6n"},
         "commands": [
             c | {"shortcut": "F9", "enabled": False, "shortcut_sends": True} for c in FULL["commands"]
         ],
@@ -367,7 +365,7 @@ def test_missing_fields_get_defaults(tmp_path: Path) -> None:
     p = file.project
     assert file.problems == []
     assert (p.name, p.terminal.cols, p.terminal.rows) == ("bench", 80, 23)
-    assert (p.transport, p.can.bitrate, p.line_ending, p.local_echo) == ("can", 250_000, "CR", False)
+    assert (p.transport, p.can.bitrate, p.line_ending) == ("can", 250_000, "CR")
 
 
 def test_what_a_key_does_is_written_only_when_it_does_not_send(tmp_path: Path) -> None:
@@ -416,7 +414,7 @@ def test_invalid_values_are_named_and_the_original_is_backed_up(tmp_path: Path) 
     bad = {
         "schema": "termy-project",
         "version": 3,
-        "terminal": {"cols": "80", "rows": 0, "scrollback": True, "encoding": "klingon"},
+        "terminal": {"cols": "80", "rows": 0, "scrollback": True},
         "commands": [{"alias": "x"}, 5, {"command": "a"}, {"command": "a"}],
         "line_ending": "LFCR",
         "tcp": {"port": 70000, "host": ""},
@@ -431,7 +429,6 @@ def test_invalid_values_are_named_and_the_original_is_backed_up(tmp_path: Path) 
         "tcp.host",
         "tcp.port",
         "terminal.cols",
-        "terminal.encoding",
         "terminal.rows",
         "terminal.scrollback",
     ]
@@ -502,11 +499,10 @@ def test_the_active_session_of_version_1_becomes_part_of_the_project(tmp_path: P
     file = load(path)
     assert file.problems == []
     project = file.project
-    assert (project.name, project.transport, project.line_ending, project.local_echo) == (
+    assert (project.name, project.transport, project.line_ending) == (
         "Motor ECU",
         "can",
         "CR",
-        True,
     )
     assert (project.tcp.host, project.can.bitrate) == ("ecu", 250000)
     assert (project.terminal.cols, project.terminal.rows) == (100, 40)

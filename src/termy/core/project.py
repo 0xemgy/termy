@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import codecs
 import json
 import shutil
 import uuid
@@ -13,7 +12,6 @@ from typing import Any, TypeVar
 
 from termy.core.commands import Catalog, Command
 from termy.core.files import write_atomically
-from termy.core.refresh import parse_marker
 from termy.core.scripts import Script, Step
 
 SCHEMA = "termy-project"
@@ -34,7 +32,6 @@ class TerminalConfig:
     cols: int = 80
     rows: int = 23
     scrollback: int = 2000
-    encoding: str = "utf-8"
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -77,19 +74,6 @@ class CanConfig:
                 raise ValueError(f"{name} identifier 0x{can_id:X} is not a valid {kind} identifier")
 
 
-@dataclass(frozen=True)
-class SnapshotConfig:
-    """When a recording takes snapshots by itself."""
-
-    on_clear: bool = True
-    idle_ms: int = 1000  # 0: not
-    marker: str = ""  # with escapes, e.g. ESC as \x1b; empty: none
-    extra: dict[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        parse_marker(self.marker)
-
-
 @dataclass
 class Project:
     name: str
@@ -99,8 +83,6 @@ class Project:
     tcp: TcpConfig = field(default_factory=lambda: TcpConfig("127.0.0.1", 2323))
     can: CanConfig = field(default_factory=CanConfig)
     line_ending: str = "CR"
-    local_echo: bool = False
-    snapshots: SnapshotConfig = field(default_factory=SnapshotConfig)
     commands: Catalog = field(default_factory=Catalog)
     scripts: list[Script] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
@@ -285,6 +267,7 @@ class _Reader:
 def _project(r: _Reader, default_name: str) -> Project:
     r.rest.pop("schema")
     r.rest.pop("version", None)
+    r.drop("local_echo", "snapshots")
     project = Project(
         name=r.get("name", default_name),
         id=r.get("id", str(uuid.uuid4()), _filled),
@@ -293,8 +276,6 @@ def _project(r: _Reader, default_name: str) -> Project:
         tcp=_tcp(r.object("tcp")),
         can=_can(r.object("can")),
         line_ending=r.get("line_ending", "CR", lambda v: v in LINE_ENDINGS),
-        local_echo=r.get("local_echo", False),
-        snapshots=_snapshots(r.object("snapshots")),
         commands=_catalog(r),
         scripts=_scripts(r),
     )
@@ -303,12 +284,11 @@ def _project(r: _Reader, default_name: str) -> Project:
 
 
 def _terminal(r: _Reader) -> TerminalConfig:
-    r.drop("origin_mode")
+    r.drop("origin_mode", "encoding")
     valid: dict[str, Callable[[Any], bool]] = {
         "cols": lambda v: 1 <= v <= 1000,
         "rows": lambda v: 1 <= v <= 1000,
         "scrollback": lambda v: 0 <= v <= 1_000_000,
-        "encoding": _is_encoding,
     }
     default = TerminalConfig()
     values = {key: r.get(key, getattr(default, key), check) for key, check in valid.items()}
@@ -357,24 +337,6 @@ def _scripts(r: _Reader) -> list[Script]:
     return scripts
 
 
-def _snapshots(r: _Reader) -> SnapshotConfig:
-    r.drop("in_sidebar")
-    return SnapshotConfig(
-        on_clear=r.get("on_clear", True),
-        idle_ms=r.get("idle_ms", 1000, lambda v: 0 <= v <= 3_600_000),
-        marker=r.get("marker", "", _is_marker),
-        extra=r.rest,
-    )
-
-
-def _is_marker(text: str) -> bool:
-    try:
-        parse_marker(text)
-    except ValueError:
-        return False
-    return True
-
-
 def _tcp(r: _Reader) -> TcpConfig:
     r.drop("rx_buffer")
     return TcpConfig(
@@ -414,14 +376,6 @@ def _filled(value: str) -> bool:
     return bool(value.strip())
 
 
-def _is_encoding(name: str) -> bool:
-    try:
-        codecs.getincrementaldecoder(name)
-    except (LookupError, ValueError):
-        return False
-    return True
-
-
 # ---------------------------------------------------------------------- writing
 
 
@@ -436,8 +390,6 @@ def to_data(p: Project) -> dict[str, Any]:
         "tcp": _without_extra(p.tcp),
         "can": _can_data(p.can),
         "line_ending": p.line_ending,
-        **({"local_echo": True} if p.local_echo else {}),
-        **({"snapshots": _without_extra(p.snapshots)} if p.snapshots != SnapshotConfig() else {}),
         "commands": [_command_data(c) for c in p.commands],
         **({"scripts": [_script_data(s) for s in p.scripts]} if p.scripts else {}),
         **p.extra,
@@ -464,6 +416,6 @@ def _command_data(c: Command) -> dict[str, Any]:
     return {k: v for k, v in fields.items() if v} | flags | c.extra
 
 
-def _without_extra(config: TerminalConfig | TcpConfig | CanConfig | SnapshotConfig) -> dict[str, Any]:
+def _without_extra(config: TerminalConfig | TcpConfig | CanConfig) -> dict[str, Any]:
     data = dict(vars(config))
     return data | data.pop("extra")

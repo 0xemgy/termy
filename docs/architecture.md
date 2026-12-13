@@ -40,7 +40,6 @@ src/termy/
         files.py             termy home, atomic writing
         project.py           Project, validation, migration
         recording.py         .termyrec writer and reader
-        refresh.py           when to take a snapshot
         snapshots.py         a project's snapshots, stored until deleted
     term/                    no Qt
         parser.py            byte parser (state machine)
@@ -59,6 +58,8 @@ src/termy/
         nets.py              optional PCAN nets: loads their code from a given folder (ADR-026)
     ui/
         can_status.py        bus in the status bar; popup with details, bus-off reset, counter reset
+        connection_status.py kind and state of the connection in the status bar; tooltip with target and TCP traffic
+        counters.py          TX and RX in the status bar
         identifier_box.py    CAN identifier with the ones used before
         connection_dialog.py net, own channel or TCP, and their settings
         main_window.py       window, menus, status bar, hint bar
@@ -72,7 +73,7 @@ src/termy/
         command_manager.py   command manager (dialog)
         command_buttons.py   the commands as buttons below the input
         snapshot_menu.py     Snapshots menu: take, view, copy, save, delete
-        dialogs.py           project and application settings
+        dialogs.py           settings of project and application in one window
         settings.py          application settings in an INI file
 tools/demo_device.py         TCP server that behaves like an ECU with a VT100 screen
 tools/termy.spec             PyInstaller: the Windows program (ADR-020)
@@ -94,10 +95,10 @@ Frozen dataclasses with explicit validation. No validation library.
 |---|---|
 | `RxChunk` | `data: bytes`, `t_ns: int` (monotonic), `frames` (CAN metadata, empty for TCP) |
 | `Command` | `command`, `alias`, `key_sends` (in the file: `shortcut_sends`); F1 to F12 by position (`Catalog.keys`) |
-| `TerminalConfig` | `cols=80`, `rows=23`, `scrollback=2000`, `encoding`, font, colours, cursor |
+| `TerminalConfig` | `cols=80`, `rows=23`, `scrollback=2000`, font, colours, cursor |
 | `TcpConfig` | `host`, `port`, `timeout_ms`, `auto_reconnect` |
 | `CanConfig` | `net` (empty: own channel), `channel`, `device_id`, `bitrate`, `tx_id`, `tx_extended`, `rx_id`, `rx_extended` |
-| `Project` | `schema`, `version`, `id` (UUID), `name`, `terminal`, `transport`, `tcp`, `can`, `line_ending`, `local_echo`, `snapshots`, `commands`, `scripts` |
+| `Project` | `schema`, `version`, `id` (UUID), `name`, `terminal`, `transport`, `tcp`, `can`, `line_ending`, `commands`, `scripts` |
 | `Script`, `Step` | `name`, `repeat` (0: until stopped), `steps`; `command`, `wait_ms` |
 | snapshot data | size, cursor, rows as runs of (text, attributes) (`term/snapshot.py`) |
 | `Snapshot` | time taken, reason, the snapshot data, whether it is also in a recording, its file (`core/snapshots.py`) |
@@ -134,7 +135,7 @@ be changed while disconnected.
 - `setReadBufferSize` gives real back-pressure. If the terminal is slower than the device, TCP flow control slows the
   device down and nothing is lost.
 - Data that arrived before the device closed the connection is still delivered.
-- Timeout and automatic reconnect (off by default) are settings; their dialog follows in phase 5.
+- Timeout and automatic reconnect (off by default) are in the connection dialog.
 
 **PCAN** (`PcanChannel`, used by `CanTransport` and by the status bar)
 - python-can is imported inside functions, not at the start ([performance.md](performance.md)).
@@ -188,7 +189,7 @@ Three layers: **parser** (bytes to actions), **screen** (grid and state), **widg
 - Our own state machine: ground, escape, CSI, OSC, DCS, ignore. It works on bytes and keeps its state between chunks.
 - Unknown sequences are consumed completely and counted, so they never appear as text.
 - CAN, SUB and ESC abort a running sequence. Parameters are limited in number and size.
-- Printable bytes are decoded with the project's encoding: `utf-8` with replacement (default), `latin-1` or `cp437`.
+- Printable bytes are decoded as UTF-8, with replacement of what is invalid (ADR-038).
 
 **Screen**
 - Our own grid (ADR-015): two lists per row, characters and attributes. It tracks the rows changed since the last
@@ -242,7 +243,7 @@ Three layers: **parser** (bytes to actions), **screen** (grid and state), **widg
 - **History** is per project and stored in termy home, not in the project file (ADR-008). It stores what was sent, each
   time, with the time and the name of the script that sent it. Up and Down skip repetitions, search and suggestions show a command once. Histories of older versions
   have no times.
-- **Shortcuts** of termy are fixed and listed in `ui/shortcuts.py`. A one-line hint bar shows those of the focused widget;
+- **Shortcuts** of termy are fixed and listed in `ui/shortcuts.py`. The status bar names two of them;
   Help → Keyboard Shortcuts shows all, with the keys of the project's commands: F1 to F12 for the first twelve (ADR-035).
 
 **Scripts** (ADR-028)
@@ -262,7 +263,7 @@ One JSON file per project, with stable order and indentation, so it can be versi
   "version": 3,
   "id": "0b0f3c9e-6a0e-4a43-9a52-3d1f3f6c5a11",
   "name": "Motor ECU",
-  "terminal": { "cols": 80, "rows": 23, "scrollback": 2000, "encoding": "utf-8" },
+  "terminal": { "cols": 80, "rows": 23, "scrollback": 2000 },
   "transport": "can",
   "tcp": {
     "host": "127.0.0.1", "port": 2323,
@@ -337,10 +338,10 @@ termy, at most the last second is missing; an incomplete last line is left out w
 | Event | Meaning | Changes the screen |
 |---|---|---|
 | `state` | Complete state of screen and parser; at the start and after a pause | yes |
-| `rx`, `echo` | Received data, local echo | yes |
-| `resize`, `clear`, `parser` | By the user; a new parser after connecting or changing the encoding | yes |
+| `rx`, `echo` | Received data; local echo in older recordings | yes |
+| `resize`, `clear`, `erase`, `parser` | By the user (`erase`: parts of `rows`); a new parser after connecting | yes |
 | `tx` | Sent data | no |
-| `snap` | Snapshot with its reason (`manual`, `idle`, `marker`, `clear`) and the local time `at` | no |
+| `snap` | Snapshot with its reason (`manual`; in older recordings also `idle`, `marker`, `clear`) and the local time `at` | no |
 | `pause`, `resume`, `link` | Pause; state of the connection | no |
 
 - **Exactness:** everything that changes the screen is recorded, and a state contains also what is not visible (modes, scroll
@@ -354,14 +355,11 @@ termy, at most the last second is missing; an incomplete last line is left out w
 - **Snapshots** are shown from the file, because one before a clear lies in the middle of an event.
 - **Damaged** lines are skipped with a message; a damaged event ends the playback with a message.
 
-**Refresh detection** (ADR-011, settings in the project) takes snapshots before the device clears the screen (ED 2, ED 0 in
-the first cell, RIS; at most every 100 ms), once the screen has been without new data for a time, and exactly at the end of a
-marker sequence. Automatic ones are left out if the screen is empty or unchanged. They are labelled with their reason, never
-as complete.
+**Snapshots in recordings** are only taken by the user (ADR-038).
 
 **Snapshots outside recordings** (ADR-025): Take Snapshot always stores the screen as shown in
 `termy home\snapshots\<project id>\<YYYYMMDD-HHMMSS-ffffff>.json` (`termy-snapshot`, version 1, with time, reason, whether it
-is also in a recording, and the snapshot data; `source` names file and time if it was taken from a playback). Automatic snapshots of a recording are stored there too.
+is also in a recording, and the snapshot data; `source` names file and time if it was taken from a playback). Automatic snapshots of older versions stay there.
 The Snapshots menu lists them, newest first; copied or saved, they become text or HTML.
 
 ## 10. Risks

@@ -271,7 +271,7 @@ def test_a_snapshot_is_viewed_full_size_and_esc_goes_back(rig: Rig, qtbot: QtBot
     window.take_snapshot()
     rig.device.says(b"\x1b[Hnewer ")
     window.show_snapshot(window.snapshots.store.snapshots[0])
-    assert window.view == SNAPSHOT and rig.shown == "before" and "Snapshot" in window._banner_text.text()
+    assert window.view == SNAPSHOT and rig.shown == "before" and "Snapshot" in window.banner.toolTip()
     assert not window.snapshots.take_action.isEnabled()
     qtbot.keyClick(window.terminal, Qt.Key.Key_Escape)
     assert window.view == LIVE and rig.shown == "newer"
@@ -290,26 +290,14 @@ def test_the_shown_snapshot_can_be_deleted(rig: Rig, monkeypatch: pytest.MonkeyP
     assert not window.snapshots.delete_action.isEnabled()
 
 
-def automatic(window: MainWindow) -> list[Snapshot]:
-    return [s for s in window.snapshots.store.snapshots if s.automatic]
-
-
-def test_automatic_snapshots_of_a_recording_are_listed(rig: Rig) -> None:
-    window = rig.window
-    window.start_recording()
-    rig.device.says(b"\x1b[2J\x1b[Hnext")
-    window.stop_recording()
-    assert [s.why for s in automatic(window)] == ["clear"] and automatic(window)[0].recorded
-
-
 def test_the_status_bar_shows_the_selection_and_the_size(rig: Rig) -> None:
     window = rig.window
     assert window._size_label.text() == "80 \N{MULTIPLICATION SIGN} 23"
-    assert window._selection_label.isHidden()
+    assert window._selection_label.text() == ""
     window.terminal.select_all()
     assert window._selection_label.text() == f"{window.terminal.selected_count} selected"
-    assert window.terminal.selected_count > 0 and not window._selection_label.isHidden()
+    assert window.terminal.selected_count > 0
     window.terminal.clear_selection()
-    assert window._selection_label.isHidden()
+    assert window._selection_label.text() == ""
     window.terminal.resize_screen(40, 10)
     assert window._size_label.text() == "40 \N{MULTIPLICATION SIGN} 10"

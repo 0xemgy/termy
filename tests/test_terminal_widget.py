@@ -143,6 +143,7 @@ def test_context_menu(rig: Rig) -> None:
     rig.feed(b"text")
     actions = {a.text(): a for a in rig.widget.context_menu().actions() if a.text()}
     assert list(actions) == ["Copy", "Copy as HTML", "Select All", "Clear Selection", "Clear Terminal"]
+    assert not actions["Clear Selection"].isEnabled()
     assert not actions["Copy"].isEnabled()
     actions["Select All"].trigger()
     actions = {a.text(): a for a in rig.widget.context_menu().actions()}
@@ -151,6 +152,38 @@ def test_context_menu(rig: Rig) -> None:
     assert rig.widget.selection.span is None
     actions["Clear Terminal"].trigger()
     assert rig.model.text[0].strip() == ""
+    rig.feed(b"text")
+    rig.qtbot.keyClick(rig.widget, Qt.Key.Key_L, Qt.KeyboardModifier.ControlModifier)
+    assert rig.model.text[0].strip() == "", "as the menu says"
+
+
+def test_clear_selection_blanks_the_selected_text(rig: Rig) -> None:
+    """User, 2026-12-13 (D43): like Clear Terminal, but only there. Nothing moves up."""
+    for i in range(8):
+        rig.feed(b"line %d\r\n" % i)
+    erased: list[list[tuple[int, int, int]]] = []
+    rig.widget.erased.connect(erased.append)
+    first = rig.model.scrolled - 1  # the last line of the scrollback
+    cursor = rig.model.x, rig.model.y
+    rig.widget.selection.start((first, 2))
+    rig.widget.selection.extend((first + 2, 4))
+    rig.widget.erase_selection()
+    lines = [rig.model.line_at(first + i).text.rstrip() for i in range(4)]
+    assert lines == ["li", "", "     4", "line 5"]
+    assert erased == [[(0, 0, 20), (1, 0, 4)]], "what is recorded is about the screen"
+    assert rig.widget.selection.span is None and (rig.model.x, rig.model.y) == cursor
+    rig.feed(b"\x1b[1;1Hagain")
+    assert rig.model.text[0].startswith("again"), "the device can write there"
+
+
+def test_only_the_live_screen_can_be_erased(rig: Rig) -> None:
+    rig.feed(b"text")
+    rig.widget.set_model(rig.model.copy())
+    rig.widget.select_all()
+    action = next(a for a in rig.widget.context_menu().actions() if a.text() == "Clear Selection")
+    assert not action.isEnabled()
+    rig.widget.erase_selection()
+    assert rig.widget.model.text[0].strip() == "text"
 
 
 def test_colours_cursor_and_selection_are_painted(rig: Rig) -> None:

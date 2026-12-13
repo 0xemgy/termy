@@ -82,7 +82,7 @@ class Player(QObject):
         self._leave_snapshot()
         while not self.at_end:
             kind = self.recording.events[self.position]["e"]
-            if not self._apply_next() or kind in ("state", "rx", "echo", "resize", "clear"):
+            if not self._apply_next() or kind in ("state", "rx", "echo", "resize", "clear", "erase"):
                 break
         self._show()
 

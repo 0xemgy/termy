@@ -86,7 +86,6 @@ class Screen:
         self.unsupported: Counter[str] = Counter()
         self.reply: Callable[[bytes], None] | None = None  # answers to device queries; None: not answered
         self.bell: Callable[[], None] | None = None
-        self.before_clear: Callable[[], None] | None = None  # the device is about to empty the screen
         self.reset()
 
     def reset(self) -> None:
@@ -118,8 +117,6 @@ class Screen:
 
     def _hard_reset(self) -> None:
         """RIS, sent by the device."""
-        if self.before_clear:
-            self.before_clear()
         self.reset()
 
     def _soft_reset(self) -> None:
@@ -162,6 +159,13 @@ class Screen:
         self.x = self.y = 0
         self.wrap_pending = False
         self._touch(0, self.rows)
+
+    def erase(self, number: int, start: int, end: int) -> None:
+        """Blank some columns of a line, by its absolute number. Nothing moves up, and the cursor stays."""
+        line = self.line_at(number)
+        line.fill(start, min(end, len(line.chars)), DEFAULT)
+        if number >= self.scrolled:
+            self.dirty.add(number - self.scrolled)
 
     def set_scrollback(self, size: int) -> None:
         """Keeps the newest lines."""
@@ -380,8 +384,6 @@ class Screen:
             return
         if how not in (0, 1, 2):
             return
-        if self.before_clear and (how == 2 or (how == 0 and self.x == self.y == 0)):
-            self.before_clear()
         rows = {0: range(self.y + 1, self.rows), 1: range(self.y), 2: range(self.rows)}[how]
         for y in rows:
             self.lines[y].fill(0, self.cols, self._blank)

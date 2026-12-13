@@ -16,6 +16,7 @@ from pytestqt.qtbot import QtBot
 
 from termy.core.project import TcpConfig
 from termy.transport.base import State
+from termy.ui.counters import short_count, size_text
 from termy.ui.main_window import MainWindow
 
 DEMO = Path(__file__).parent.parent / "tools" / "demo_device.py"
@@ -213,8 +214,33 @@ def test_bad_project_is_explained_and_not_connected(
     window.close()
 
 
-def test_hints_follow_the_focus(window: Window) -> None:
-    window.input.setFocus()
-    window.qtbot.waitUntil(lambda: "Tab complete" in window.window._hint.text())
-    window.window.terminal.setFocus()
-    window.qtbot.waitUntil(lambda: "Ctrl+C copy" in window.window._hint.text())
+def test_traffic_is_in_the_tooltip_of_the_connection(window: Window) -> None:
+    """User, 2026-12-13 (D40): the status bar only says whether there is a connection."""
+    status = window.window.connection_status
+    assert "Received" not in status.details()
+    window.connect()
+    window.command("help")
+    traffic = window.window.controller.traffic
+    assert traffic.sent == len("help\r") and traffic.received > 0
+    assert status.text() == "● TCP/IP: Connected"
+    details = status.details()
+    for text in ("127.0.0.1:", "Connected for", "00:00:0", "Sent", "5 B", "Received", "Receive rate"):
+        assert text in details
+    window.qtbot.waitUntil(lambda: status._rate > 0)
+    assert status.counters.tx.text() == "TX 5 B" and status.counters.rx.text() != "RX 0 B"
+    window.window.disconnect_action.trigger()
+    assert status.text() == "○ TCP/IP: Not connected" and not status._timer.isActive()
+    window.connect()
+    assert window.window.controller.traffic.sent == 0, "counted for each connection"
+
+
+def test_sizes_are_short() -> None:
+    sizes = [size_text(n) for n in (0, 999, 1000, 999_949, 999_950, 12_345_678)]
+    assert sizes == ["0 B", "999 B", "1.0 kB", "999.9 kB", "1.0 MB", "12.3 MB"]
+    assert [short_count(n) for n in (0, 99_999, 100_000, 999_999, 1_234_567)] == [
+        "0",
+        "99999",
+        "100k",
+        "999k",
+        "1.2M",
+    ]

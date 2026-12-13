@@ -1,4 +1,4 @@
-"""termy's own keyboard shortcuts, in one place: hint bar and overview.
+"""termy's own keyboard shortcuts, in one place, for the overview.
 
 F1 to F12 belong to the commands; termy only uses Ctrl+F3 and Ctrl+F4 (ADR-024, ADR-027).
 """
@@ -29,6 +29,7 @@ TERMINAL = [
     ("Drag, double-click, triple-click", "Select text, a word, a line"),
     ("Shift+click", "Extend the selection"),
     ("Ctrl+C, Ctrl+A", "Copy, select the screen"),
+    ("Ctrl+L", "Clear the terminal"),
     ("Esc", "Go to the input"),
 ]
 COMMANDS = [
@@ -41,9 +42,6 @@ WINDOW = [
     ("Pause", "Pause or resume the display"),
     ("Ctrl+N, Ctrl+O, Ctrl+S", "New project, open project, save project"),
 ]
-
-INPUT_HINT = "Tab complete · ↑↓ history · Ctrl+R search · Ctrl+D add to catalog · Ctrl+L clear"
-TERMINAL_HINT = "Ctrl+C copy · Ctrl+A select screen · Esc go to input"
 
 
 def overview_html(commands: Catalog | None = None) -> str:

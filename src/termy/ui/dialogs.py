@@ -1,4 +1,4 @@
-"""Dialogs for project and application settings.
+"""Dialogs for the settings, except those of the connection.
 
 Each edits a copy and offers it after `exec()`; nothing changes until the caller takes it over.
 """
@@ -16,22 +16,19 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFontComboBox,
     QFormLayout,
-    QGroupBox,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from termy.core.project import LINE_ENDINGS, Project
-from termy.core.refresh import parse_marker
+from termy.core.project import LINE_ENDINGS, Project, TerminalConfig
 from termy.ui.fonts import monospaced
 from termy.ui.settings import HISTORY_ROWS, Appearance
-
-ENCODINGS = ("utf-8", "latin-1", "cp437", "ascii")
 
 
 class _Dialog(QDialog):
@@ -64,116 +61,6 @@ class _Dialog(QDialog):
     def show_error(self, text: str) -> None:
         self.error.setText(f"⚠ {text}")
         self.error.show()
-
-
-class ProjectDialog(_Dialog):
-    """Host, port, net, channel and identifiers are in the connection dialog."""
-
-    def __init__(self, project: Project, parent: QWidget | None = None) -> None:
-        super().__init__("Project Settings", parent)
-        form = QFormLayout()
-        self.name = QLineEdit(project.name)
-        self.line_ending = QComboBox()
-        self.line_ending.addItems(list(LINE_ENDINGS))
-        self.line_ending.setCurrentText(project.line_ending)
-        self.local_echo = QCheckBox("Show sent commands in the terminal")
-        self.local_echo.setChecked(project.local_echo)
-        form.addRow("Name", self.name)
-        form.addRow("Line ending", self.line_ending)
-        form.addRow("Local echo", self.local_echo)
-
-        terminal = QGroupBox("Terminal")
-        terminal_form = QFormLayout(terminal)
-        config = project.terminal
-        self.cols = QSpinBox(minimum=1, maximum=1000, value=config.cols)
-        self.rows = QSpinBox(minimum=1, maximum=1000, value=config.rows)
-        self.scrollback = QSpinBox(minimum=0, maximum=1_000_000, value=config.scrollback, singleStep=1000)
-        self.encoding = QComboBox()
-        self.encoding.addItems(ENCODINGS)
-        if config.encoding not in ENCODINGS:
-            self.encoding.addItem(config.encoding)
-        self.encoding.setCurrentText(config.encoding)
-        terminal_form.addRow("Columns", self.cols)
-        terminal_form.addRow("Rows", self.rows)
-        terminal_form.addRow("Scrollback lines", self.scrollback)
-        terminal_form.addRow("Encoding", self.encoding)
-        tcp = QGroupBox("TCP")
-        tcp_form = QFormLayout(tcp)
-        self.timeout = QSpinBox(minimum=1, maximum=600_000, value=project.tcp.timeout_ms, suffix=" ms")
-        self.auto_reconnect = QCheckBox("Connect again when the connection is lost")
-        self.auto_reconnect.setChecked(project.tcp.auto_reconnect)
-        tcp_form.addRow("Timeout", self.timeout)
-        tcp_form.addRow("Reconnect", self.auto_reconnect)
-
-        snapshots = QGroupBox("Automatic snapshots in recordings")
-        snapshot_form = QFormLayout(snapshots)
-        self.on_clear = QCheckBox("Before the device clears the screen")
-        self.on_clear.setChecked(project.snapshots.on_clear)
-        self.idle = QSpinBox(
-            minimum=0, maximum=3_600_000, value=project.snapshots.idle_ms, suffix=" ms", singleStep=100
-        )
-        self.idle.setSpecialValueText("off")
-        self.marker = QLineEdit(project.snapshots.marker)
-        self.marker.setPlaceholderText(r"none, e.g. \x1b[6n")
-        self.marker.setToolTip(r"Sequence after which the screen is complete. ESC is \x1b.")
-        snapshot_form.addRow("Clear", self.on_clear)
-        snapshot_form.addRow("Without data for", self.idle)
-        snapshot_form.addRow("Marker", self.marker)
-
-        self.body.addLayout(form)
-        self.body.addWidget(terminal)
-        self.body.addWidget(tcp)
-        self.body.addWidget(snapshots)
-        self.finish()
-
-    def restore_defaults(self) -> None:
-        """The name stays."""
-        default = Project("")
-        self.line_ending.setCurrentText(default.line_ending)
-        self.local_echo.setChecked(default.local_echo)
-        self.cols.setValue(default.terminal.cols)
-        self.rows.setValue(default.terminal.rows)
-        self.scrollback.setValue(default.terminal.scrollback)
-        self.encoding.setCurrentText(default.terminal.encoding)
-        self.timeout.setValue(default.tcp.timeout_ms)
-        self.auto_reconnect.setChecked(default.tcp.auto_reconnect)
-        self.on_clear.setChecked(default.snapshots.on_clear)
-        self.idle.setValue(default.snapshots.idle_ms)
-        self.marker.setText(default.snapshots.marker)
-
-    def accept(self) -> None:
-        if not self.name.text().strip():
-            self.show_error("The project needs a name.")
-            return
-        try:
-            parse_marker(self.marker.text())
-        except ValueError as e:
-            self.show_error(str(e))
-            return
-        super().accept()
-
-    def apply_to(self, project: Project) -> None:
-        project.name = self.name.text().strip()
-        project.line_ending = self.line_ending.currentText()
-        project.local_echo = self.local_echo.isChecked()
-        project.terminal = replace(
-            project.terminal,
-            cols=self.cols.value(),
-            rows=self.rows.value(),
-            scrollback=self.scrollback.value(),
-            encoding=self.encoding.currentText(),
-        )
-        project.tcp = replace(
-            project.tcp,
-            timeout_ms=self.timeout.value(),
-            auto_reconnect=self.auto_reconnect.isChecked(),
-        )
-        project.snapshots = replace(
-            project.snapshots,
-            on_clear=self.on_clear.isChecked(),
-            idle_ms=self.idle.value(),
-            marker=self.marker.text(),
-        )
 
 
 class SizeDialog(_Dialog):
@@ -216,51 +103,148 @@ class _ColorButton(QPushButton):
 
 
 class SettingsDialog(_Dialog):
-    def __init__(self, appearance: Appearance, default_font: QFont, parent: QWidget | None = None) -> None:
+    """All settings except the connection: of the project, and the appearance for all projects (ADR-037)."""
+
+    def __init__(
+        self,
+        project: Project,
+        appearance: Appearance,
+        default_font: QFont,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__("Settings", parent)
-        form = QFormLayout()
         self._default_family = (
             default_font.families()[0] if default_font.families() else default_font.family()
         )
+        self.tabs = QTabWidget()
+        of_project = f"Saved in the project “{project.name}”"
+        self._add_tab("Project", of_project, self._project_page())
+        self._add_tab("Terminal", of_project, self._terminal_page())
+        self._add_tab("Appearance", "For all projects", self._appearance_page())
+        self._add_tab("General", "For all projects", self._general_page())
+        self.body.addWidget(self.tabs)
+        self.finish()
+        self.defaults_button.setToolTip("Only of the tab that is shown")
+        self.name.setText(project.name)
+        self._show_project(project)
+        self._show_terminal(project.terminal)
+        self._show_appearance(appearance)
+        self._show_general(appearance)
+
+    def _add_tab(self, title: str, note: str, form: QFormLayout) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        scope = QLabel(note)
+        scope.setEnabled(False)
+        layout.addWidget(scope)
+        layout.addLayout(form)
+        layout.addStretch(1)
+        self.tabs.addTab(page, title)
+
+    # ------------------------------------------------------------------ pages
+
+    def _project_page(self) -> QFormLayout:
+        self.name = QLineEdit()
+        self.line_ending = QComboBox()
+        self.line_ending.addItems(list(LINE_ENDINGS))
+        form = QFormLayout()
+        form.addRow("Name", self.name)
+        form.addRow("Line ending", self.line_ending)
+        return form
+
+    def _terminal_page(self) -> QFormLayout:
+        self.cols = QSpinBox(minimum=1, maximum=1000)
+        self.rows = QSpinBox(minimum=1, maximum=1000)
+        self.terminal_history = QSpinBox(minimum=0, maximum=1_000_000, singleStep=1000, suffix=" lines")
+        self.terminal_history.setToolTip("Output of the device that is kept above the screen, to scroll back")
+        form = QFormLayout()
+        form.addRow("Columns", self.cols)
+        form.addRow("Rows", self.rows)
+        form.addRow("Terminal history", self.terminal_history)
+        return form
+
+    def _appearance_page(self) -> QFormLayout:
         self.font_family = QFontComboBox()
         self.font_family.setFontFilters(QFontComboBox.FontFilter.MonospacedFonts)
         self.font_size = QSpinBox(minimum=4, maximum=72, suffix=" pt")
-        self.foreground = _ColorButton(appearance.foreground)
-        self.background = _ColorButton(appearance.background)
-        self.history_rows = QSpinBox(minimum=HISTORY_ROWS[0], maximum=HISTORY_ROWS[1])
-        self.connect_at_start = QCheckBox("Connect when termy starts with a project")
-        self._show(appearance)
+        self.foreground = _ColorButton("#000000")
+        self.background = _ColorButton("#000000")
+        self.show_cursor = QCheckBox("Show the cursor of the terminal")
+        self.history_rows = QSpinBox(minimum=HISTORY_ROWS[0], maximum=HISTORY_ROWS[1], suffix=" rows")
+        self.history_rows.setToolTip("Rows that are visible above the input. Older commands are scrolled to.")
+        form = QFormLayout()
         form.addRow("Font", self.font_family)
         form.addRow("Font size", self.font_size)
         form.addRow("Text", self.foreground)
         form.addRow("Background", self.background)
-        form.addRow("History rows", self.history_rows)
-        form.addRow("Start", self.connect_at_start)
-        self.body.addLayout(form)
-        self.finish()
+        form.addRow("Cursor", self.show_cursor)
+        form.addRow("Command history", self.history_rows)
+        return form
 
-    def _show(self, appearance: Appearance) -> None:
-        self._rest = appearance  # what the View menu sets
+    def _general_page(self) -> QFormLayout:
+        self.connect_at_start = QCheckBox("Connect when termy starts with a project")
+        form = QFormLayout()
+        form.addRow("Start", self.connect_at_start)
+        return form
+
+    # ------------------------------------------------------------------ values
+
+    def _show_project(self, project: Project) -> None:
+        """Not the name, which has no default."""
+        self.line_ending.setCurrentText(project.line_ending)
+
+    def _show_terminal(self, config: TerminalConfig) -> None:
+        self.cols.setValue(config.cols)
+        self.rows.setValue(config.rows)
+        self.terminal_history.setValue(config.scrollback)
+
+    def _show_appearance(self, appearance: Appearance) -> None:
         self.font_family.setCurrentFont(QFont(appearance.font_family or self._default_family))
         self.font_size.setValue(appearance.font_size)
         self.foreground.set_color(appearance.foreground)
         self.background.set_color(appearance.background)
+        self.show_cursor.setChecked(bool(appearance.show_cursor))
         self.history_rows.setValue(appearance.history_rows)
+
+    def _show_general(self, appearance: Appearance) -> None:
         self.connect_at_start.setChecked(bool(appearance.connect_at_start))
 
     def restore_defaults(self) -> None:
-        """Also what the View menu sets."""
-        self._show(Appearance())
+        """Of the tab that is shown, so that nothing changes unseen."""
+        default = Project("")
+        [
+            lambda: self._show_project(default),
+            lambda: self._show_terminal(default.terminal),
+            lambda: self._show_appearance(Appearance()),
+            lambda: self._show_general(Appearance()),
+        ][self.tabs.currentIndex()]()
+
+    def accept(self) -> None:
+        if not self.name.text().strip():
+            self.tabs.setCurrentIndex(0)
+            self.show_error("The project needs a name.")
+            return
+        super().accept()
+
+    def apply_to(self, project: Project) -> None:
+        project.name = self.name.text().strip()
+        project.line_ending = self.line_ending.currentText()
+        project.terminal = replace(
+            project.terminal,
+            cols=self.cols.value(),
+            rows=self.rows.value(),
+            scrollback=self.terminal_history.value(),
+        )
 
     @property
     def appearance(self) -> Appearance:
         family = self.font_family.currentFont().family()
-        return replace(
-            self._rest,
+        return Appearance(
             font_family="" if family == self._default_family else family,
             font_size=self.font_size.value(),
             foreground=self.foreground.color,
             background=self.background.color,
+            show_cursor=int(self.show_cursor.isChecked()),
             history_rows=self.history_rows.value(),
             connect_at_start=int(self.connect_at_start.isChecked()),
         )

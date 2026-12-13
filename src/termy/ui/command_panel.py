@@ -11,6 +11,7 @@ from enum import Enum, auto
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import (
+    QAction,
     QColor,
     QContextMenuEvent,
     QFocusEvent,
@@ -118,6 +119,7 @@ class CommandInput(QLineEdit):
         self.setPlaceholderText("Command")
         self.catalog: Callable[[], Catalog] = Catalog
         self.history = History()
+        self.more_actions: list[QAction] = []  # of the window, for the context menu
         self.popup = SuggestionPopup(self)
         self.popup.chosen.connect(self._choose)
         self._mode = _Mode.TYPING
@@ -176,6 +178,18 @@ class CommandInput(QLineEdit):
             self._tab(-1 if event.key() == Qt.Key.Key_Backtab else 1)
             return True
         return super().event(event)
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        self.context_menu().popup(event.globalPos())
+
+    def context_menu(self) -> QMenu:
+        """Qt's own, and what the window adds."""
+        menu = self.createStandardContextMenu()
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        if self.more_actions:
+            menu.addSeparator()
+            menu.addActions(self.more_actions)
+        return menu
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()
@@ -585,20 +599,25 @@ class HistoryStrip(QPlainTextEdit):
     def menu(self) -> QMenu:
         menu = QMenu(self)
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        clear = menu.addAction("Clear &History…")
+        clear = menu.addAction("Clear Command &History…")
         clear.setEnabled(bool(self._lines))
         clear.triggered.connect(lambda: self.clear_requested.emit(False))
-        scripts = menu.addAction("Clear Commands of &Scripts…")
+        scripts = menu.addAction("Clear &Script Commands Only…")
         scripts.setEnabled(any(e.script for e in self._entries))
         scripts.triggered.connect(lambda: self.clear_requested.emit(True))
         return menu
 
 
 def _short_time(at: datetime | None, today: date) -> str:
-    """The time, with month and day if it was not today. The tooltip has the year."""
+    """The time; with month and day if it was not today; only the date if it was in another year (D39).
+
+    The tooltip always has all of it.
+    """
     if at is None:
         return ""
     time = at.astimezone()
+    if time.year != today.year:
+        return f"{time:%Y-%m-%d}"  # not wider than month, day and time
     return f"{time:%H:%M:%S}" if time.date() == today else f"{time:%m-%d %H:%M:%S}"
 
 

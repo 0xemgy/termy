@@ -77,6 +77,7 @@ class _OverlayBar(QScrollBar):
 
 class TerminalWidget(QAbstractScrollArea):
     focus_input = Signal()  # the user wants to type
+    erased = Signal(list)  # (row, first column, end) of the screen
     cleared = Signal()  # by the user
     resized = Signal(int, int)  # columns and rows, by the user
     hovered = Signal(int, int)  # row and column under the mouse from 1; 0, 0: none
@@ -90,6 +91,8 @@ class TerminalWidget(QAbstractScrollArea):
         self._following = True  # show the newest lines
         self._top = 0  # absolute number of the first shown line
         self._painted_scrolled = screen.scrolled
+        self._live = screen  # the one of the device; `set_model` can show others
+        self.more_actions: list[QAction] = []  # of the window, for the context menu
         self._fg, self._bg = _FOREGROUND, _BACKGROUND
         self._show_cursor = True
         self._clicks = 0
@@ -219,6 +222,23 @@ class TerminalWidget(QAbstractScrollArea):
         self.selection.clear()
         self.viewport().update()
         self.selection_changed.emit()
+
+    def erase_selection(self) -> None:
+        """Blank the selected text; the device may write there again (D43). Only on the live screen: the
+        others show something that is kept."""
+        span = self.selection.span
+        if span is None or self.model is not self._live:
+            return
+        s = self.model
+        rows: list[tuple[int, int, int]] = []  # of the screen; the scrollback is not part of a recording
+        for number in range(span[0][0], span[1][0] + 1):
+            if columns := self.selection.columns(number):
+                s.erase(number, *columns)
+                if number >= s.scrolled:
+                    rows.append((number - s.scrolled, *columns))
+        if rows:
+            self.erased.emit(rows)
+        self.clear_selection()
 
     def resize_screen(self, cols: int, rows: int) -> None:
         self.resized.emit(cols, rows)  # first: a slot may switch to another model, which is then resized
@@ -452,6 +472,8 @@ class TerminalWidget(QAbstractScrollArea):
             self.select_all()
         elif event.key() == Qt.Key.Key_Escape:
             self.focus_input.emit()
+        elif event.key() == Qt.Key.Key_L and event.modifiers() == Qt.KeyboardModifier.ControlModifier:
+            self.clear_terminal()
         else:
             super().keyPressEvent(event)  # arrows and page keys scroll
 
@@ -471,13 +493,18 @@ class TerminalWidget(QAbstractScrollArea):
         everything = QAction("Select All", menu)
         everything.setShortcut(QKeySequence.StandardKey.SelectAll)
         everything.triggered.connect(self.select_all)
-        none = QAction("Clear Selection", menu, enabled=has_selection)
-        none.triggered.connect(self.clear_selection)
+        live = self.model is self._live
+        erase = QAction("Clear Selection", menu, enabled=has_selection and live)
+        erase.triggered.connect(self.erase_selection)
         clear = QAction("Clear Terminal", menu)
+        clear.setShortcut(QKeySequence("Ctrl+L"))
         clear.triggered.connect(self.clear_terminal)
-        menu.addActions([copy, html, everything, none])
+        menu.addActions([copy, html, everything])
         menu.addSeparator()
-        menu.addAction(clear)
+        menu.addActions([erase, clear])
+        if self.more_actions:
+            menu.addSeparator()
+            menu.addActions(self.more_actions)
         return menu
 
 

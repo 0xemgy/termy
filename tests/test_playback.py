@@ -16,7 +16,7 @@ from PySide6.QtGui import QAction, QGuiApplication
 from pytestqt.qtbot import QtBot
 
 from termy.core.commands import Catalog, Command
-from termy.core.project import Project, ProjectFile, SnapshotConfig
+from termy.core.project import Project, ProjectFile
 from termy.core.recording import Recording, load_recording
 from termy.core.scripts import Script, Step
 from termy.core.snapshots import SnapshotStore
@@ -56,9 +56,9 @@ class Rig:
         self.device = Device()
         self.controller.connect_to(self.device)
 
-    def start(self, **snapshots: Any) -> None:
+    def start(self) -> None:
         header = {"terminal": {"cols": self.screen.cols, "rows": self.screen.rows}}
-        assert self.controller.start_recording(self.path, header, SnapshotConfig(**snapshots))
+        assert self.controller.start_recording(self.path, header)
 
     def stop(self) -> Recording:
         self.controller.stop_recording()
@@ -85,12 +85,11 @@ def whys(recording: Recording) -> list[str]:
 
 
 def test_everything_is_recorded_in_order(rig: Rig) -> None:
-    rig.controller.configure("utf-8", local_echo=True)
-    rig.start(idle_ms=0)
+    rig.start()
     rig.device.says(b"\x1b[2J\xff\x00", (CanFrame(0x601, True, 1.25, b"\x1b[2J\xff\x00"),))
     assert rig.controller.send("motor start\r\n")
     recording = rig.stop()
-    assert kinds(recording) == ["state", "rx", "tx", "echo"]
+    assert kinds(recording) == ["state", "rx", "tx"]
     rx = recording.events[1]
     assert rx["d"].encode("latin-1") == b"\x1b[2J\xff\x00"
     assert rx["can"] == [["0x601", True, 1.25, "1b5b324aff00"]]
@@ -106,45 +105,19 @@ def test_nothing_is_recorded_without_recording(rig: Rig) -> None:
     assert not rig.path.exists()
 
 
-def test_snapshot_before_a_clear_shows_the_finished_screen(rig: Rig) -> None:
-    rig.start(idle_ms=0)
+def test_snapshots_are_only_taken_by_the_user(rig: Rig) -> None:
+    """User, 2026-12-13 (ADR-038): not when the device clears the screen or is silent."""
+    rig.start()
     rig.device.says(b"finished\x1b[2J\x1b[Hnew")
-    recording = rig.stop()
-    assert whys(recording) == ["clear"]
-    assert recording.events[recording.snapshots[0]]["screen"]["lines"][0] == [["finished"]]
-    assert kinds(recording)[:3] == ["state", "rx", "snap"]
-
-
-def test_marker_snapshot_is_exact(rig: Rig) -> None:
-    rig.start(idle_ms=0, marker=r"\x1b[6n")
-    rig.device.says(b"one\x1b[6")
-    rig.device.says(b"n\x1b[Htwo")
-    recording = rig.stop()
-    assert whys(recording) == ["marker"]
-    assert recording.events[recording.snapshots[0]]["screen"]["lines"][0] == [["one"]]
-
-
-def test_idle_snapshot_once(rig: Rig) -> None:
-    rig.start(idle_ms=40)
-    rig.device.says(b"text")
-    rig.qtbot.wait(300)
-    assert whys(rig.stop()) == ["idle"]
-
-
-def test_unchanged_and_empty_screens_give_no_automatic_snapshot(rig: Rig) -> None:
-    rig.start(idle_ms=40)
-    rig.device.says(b"\x1b[H")
-    rig.qtbot.wait(150)
-    rig.device.says(b"text")
-    rig.qtbot.wait(150)
-    rig.device.says(b"\x1b[Htext")
-    rig.qtbot.wait(150)
+    rig.qtbot.wait(100)
     rig.controller.take_snapshot()
-    assert whys(rig.stop()) == ["idle", "manual"]
+    recording = rig.stop()
+    assert whys(recording) == ["manual"]
+    assert recording.events[recording.snapshots[0]]["screen"]["lines"][0] == [["new"]]
 
 
 def test_a_pause_is_bridged_by_the_whole_state(rig: Rig) -> None:
-    rig.start(idle_ms=0)
+    rig.start()
     rig.device.says(b"a")
     rig.controller.pause_recording()
     rig.device.says(b"\x1b[31mb\x1b[2")
@@ -160,7 +133,7 @@ def test_a_pause_is_bridged_by_the_whole_state(rig: Rig) -> None:
 
 def test_an_unwritable_place_is_reported(rig: Rig, tmp_path: Path) -> None:
     (tmp_path / "file").write_text("")
-    assert not rig.controller.start_recording(tmp_path / "file" / "x", {}, SnapshotConfig())
+    assert not rig.controller.start_recording(tmp_path / "file" / "x", {})
     assert "can't be written" in rig.errors[0]
     assert rig.controller.recorder is None
 
@@ -168,7 +141,7 @@ def test_an_unwritable_place_is_reported(rig: Rig, tmp_path: Path) -> None:
 def test_a_full_disk_ends_the_recording_but_not_the_terminal(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    rig.start(idle_ms=0)
+    rig.start()
     recorder = rig.controller.recorder
     assert recorder is not None
 
@@ -183,7 +156,7 @@ def test_a_full_disk_ends_the_recording_but_not_the_terminal(
 
 
 def test_data_reaches_the_file_within_a_second(rig: Rig) -> None:
-    rig.start(idle_ms=0)
+    rig.start()
     rig.device.says(b"important")
     rig.qtbot.waitUntil(lambda: "important" in rig.path.read_text(), timeout=2000)
 
@@ -387,7 +360,7 @@ def test_actions_and_indicator_follow_the_state(window: MainWindow) -> None:
     assert enabled(start, pause, stop, window.snapshots.take_action) == [False, True, True, True]
     assert "REC 00:00" in window._recording_label.text()
     pause.trigger()
-    assert pause.text() == "&Resume"
+    assert pause.text() == "&Resume Recording"
     assert "❚❚" in window._recording_label.text()
     assert window.snapshots.take_action.isEnabled(), "taken without the recording"
     pause.trigger()
@@ -442,7 +415,7 @@ def test_the_connection_goes_on_during_a_playback(
     window.open_recording(path)
     assert window.player is not None
     assert window.controller.state is State.CONNECTED
-    assert "connected to" in window._connection_summary.text()
+    assert "Connected" in window.connection_status.text()
     assert window.disconnect_action.isEnabled()
 
     shown = dump_snapshot(window.player.screen)
@@ -482,7 +455,7 @@ def test_a_connection_that_is_lost_during_a_playback(window: MainWindow) -> None
     window.open_recording(path)
     window.controller.disconnect_from()
     assert window.player is not None
-    assert "Not connected" in window._connection_summary.text()
+    assert "Not connected" in window.connection_status.text()
     assert not window.connect_action.isEnabled()
     window.close_playback()
     assert window.connect_action.isEnabled()
@@ -535,7 +508,7 @@ def test_a_snapshot_of_a_playback(window: MainWindow) -> None:
     assert taken.source in [s.source for s in stored]
     window.close_playback()
     window.show_snapshot(taken)
-    assert "from recording" in window._banner_text.text()
+    assert "from recording" in window.banner.toolTip()
     assert path.name in window.banner.toolTip()
     window.stop_recording()
     assert window.last_recording is not None
@@ -645,7 +618,7 @@ def test_closing_the_window_finishes_the_recording(window: MainWindow) -> None:
 
 def test_older_recordings_with_origin_mode_can_be_played(rig: Rig) -> None:
     """They have more flags; origin mode itself is no longer followed (ADR-034)."""
-    rig.start(idle_ms=0)
+    rig.start()
     recording = rig.stop()
     screen = recording.events[0]["screen"]
     screen["flags"] |= {"origin": True, "ignore_origin": False}

@@ -6,8 +6,7 @@
   "terminal": {
     "cols": 80,
     "rows": 23,
-    "scrollback": 2000,
-    "encoding": "utf-8"
+    "scrollback": 2000
   },
   "transport": "tcp",
   "tcp": {
@@ -38,7 +37,8 @@
       "command": "status"
     },
     {
-      "command": "version"
+      "command": "version",
+      "shortcut_sends": false
     },
     {
       "command": "digital_in set <name> <value>",

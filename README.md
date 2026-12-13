@@ -42,13 +42,15 @@ Python is not needed on the other PC, for CAN the PEAK driver is. Without a cons
 licences of the included libraries are in `_internal`.
 
 ## Projects
-A project file (`.termy`, JSON) holds one connection (TCP or CAN), line ending, local echo, terminal settings, the command
+A project file (`.termy`, JSON) holds one connection (TCP or CAN), line ending, terminal settings, the command
 catalog and the scripts. For a second device, make a second project with **Save Project As**.
-- **File** menu: new, open, recent projects, save, save as, project settings. Application settings (font, colours, number of
-  history rows, connecting at the start) are in **View > Settings**. Both have **Restore Defaults**. Host,
-  port, net, channel and identifiers are in **Connection > Settings**.
+- **File** menu: new, open, recent projects, save, save as.
+- **Configuration > Settings** has the settings of the project (tabs Project and Terminal) and, for all projects,
+  the tabs Appearance (font, colours, cursor, visible rows of the command history) and General (connecting at the start). **Restore Defaults** is
+  about the tab that is shown. Host, port, timeout, reconnecting, net, channel and identifiers are in
+  **Connection > Settings**.
 - termy saves changes by itself. Without an argument it opens the last project. It connects by itself at the start if the
-  project has a connection; **View > Settings** can switch that off.
+  project has a connection; **Configuration > Settings**, tab General, can switch that off.
 - Switching asks before it ends a connection, and clears the terminal.
 
 The format is described in `docs/architecture.md` §8. Projects contain no absolute paths and can be copied to another PC.
@@ -72,7 +74,7 @@ A script sends several commands one after the other, with a wait after each.
   catalog is suggested while typing) and the wait after it in milliseconds. **Repeat** runs the script several times, or
   until you stop it. Scripts are saved in the project.
 - The **Scripts** menu starts them while a connection is open, one at a time. The status bar shows the step and has a
-  **Stop Script** button. You can send other commands meanwhile.
+  **Stop** button. You can send other commands meanwhile.
 - A placeholder without a value is reported before anything is sent. Any error ends the script: a command that could not be
   sent or was not acknowledged, bus off, a lost connection. termy doesn't wait for the answers of the device.
 - Commands of a script are added to the history, marked with ►.
@@ -83,9 +85,10 @@ A script sends several commands one after the other, with a wait after each.
 - **Placeholders** such as `<name>` have to be filled in before a line is sent. Ctrl+Enter sends any line as typed.
 - **History:** the rows above the input show the commands sent, newest at the bottom; scroll for older ones. As with the
   buttons, a left click sends, a right click puts the command into the input. Drag to select text and copy it with
-  Ctrl+C. The command under the mouse is highlighted. Beside the commands, a right click offers **Clear History**, for all or
-  only for those of scripts.
-  On the right is when a command was sent, with the date if it was not today; ► marks commands that a script sent.
+  Ctrl+C. The command under the mouse is highlighted. Beside the commands, a right click offers **Clear Command History**
+  and **Clear Script Commands Only**.
+  On the right is when a command was sent, with the date if it was not today, and only the
+  date if it was in another year (the tooltip has all of it); ► marks commands that a script sent.
 - Errors are red rows in the history, below the command they are about. They are not stored and can't be sent.
 - The window is as large as its content: columns, rows, font, rows of the history and command buttons. If that doesn't fit on
   the screen, it can be resized.
@@ -106,40 +109,39 @@ A script sends several commands one after the other, with a wait after each.
 
 ## Terminal
 - Enter host and port in **Connection > Settings**, tab TCP/IP, and press **Connect** there. Afterwards **Connection >
-  Connect** is enough. Type commands in the line at the bottom; Enter or **Send** sends them with the line ending of the project (CR by default, **File > Project
-  Settings**). A command that could not be sent stays in the line.
+  Connect** is enough. Type commands in the line at the bottom; Enter or **Send** sends them with the line ending of the project (CR by default,
+  **Configuration > Settings**). A command that could not be sent stays in the line.
 - Select with the mouse: drag, double-click (word), triple-click (line), Shift+click (extend). A selection stays while
   the device updates the screen, and copies what is there at that moment.
-- **Copy as HTML** (**Edit** menu or context menu) keeps colours and styles. The status bar shows how many characters
+- **Clear Selection** (right click) blanks the selected text; the rest stays where it is, and the device can write there again.
+  A click into the terminal only ends the selection.
+- **Copy as HTML** (right click) keeps colours and styles. The status bar shows how many characters
   are selected, the row and column under the mouse, and the size of the terminal; a click on the size changes it.
-- **View > Pause Display** (Pause key) freezes what you see, to read or select it. The device's output keeps arriving and
+- **Pause Display** (Pause key, or right click in the terminal or the input) freezes what you see, to read or select it. The device's output keeps arriving and
   is recorded; you see it after resuming. The status bar shows the pause, with a button to resume.
 - The supported VT100 sequences are listed in `docs/architecture.md` §6.
 
 | Key | Function |
 |---|---|
-| Esc | Go to the input line (in the terminal); **View > Go to Input** does the same from anywhere |
-| Ctrl+L | Clear the terminal (in the input line) |
+| Esc | Go to the input line (in the terminal) |
+| Ctrl+L | Clear the terminal |
 | Ctrl+C, Ctrl+A | Copy the selection, select the screen (in the terminal) |
 | Pause | Pause and resume the display |
-
-**View > Show Cursor** shows or hides the cursor.
 
 ## Snapshots
 - **Snapshots > Take Snapshot** keeps the screen as you see it, with its colours, and copies it to the clipboard as text
   and HTML. No recording is needed; during one, the snapshot is recorded too.
 - The **Snapshots** menu lists the project's snapshots, newest first. Click one to see it full size in the terminal; Esc or
-  **Back to Live** returns. The one that is shown can be copied, saved as `.txt` or `.html`, and deleted. They are kept in
+  **Live** returns. The one that is shown can be copied, saved as `.txt` or `.html`, and deleted. They are kept in
   `TERMY_HOME\snapshots` until you delete them.
 - It also works while you look at a recording. The snapshot then names the file and the time in the recording; a recording that
   is running doesn't get it.
-- Snapshots that a recording takes by itself are in the submenu **From Recordings**.
+- Snapshots that older versions took by themselves during a recording are in the submenu **From Recordings**.
 
 ## Recording and playback
-- **Tools** menu: start, pause, stop, save as, open a recording. Everything that is received and sent goes to a
+- **Recording** menu: start, pause, stop, save as, open a recording. Everything that is received and sent goes to a
   `.termyrec` file in `TERMY_HOME`, also if you don't save it elsewhere. The status bar shows the recorded time.
-- **Snapshots** are taken before the device clears the screen, when it has been silent for a second, and after a marker
-  sequence; see **File > Project Settings**. They are detected moments, not proof that the device has finished.
+- A snapshot that you take during a recording is in the recording too. termy takes none by itself.
 - **Open Recording** plays it: play and pause, single events, previous and next snapshot, speed from 0.1x to max, jump with
   the slider, export of all snapshots as text with project and times. A connection, a running script and
   a running recording go on in the background; you can't send anything until you close the playback.
@@ -162,24 +164,24 @@ A script sends several commands one after the other, with a wait after each.
 - **No answer:** if no device acknowledges a command within half a second, termy discards what is still waiting and says
   so. Otherwise the adapter would send it later, when a device appears.
 
-## CAN bus in the status bar
-While CAN is connected, the status bar shows:
-- **Bus state:** OK, bus light, bus heavy, error passive or bus off.
-- **Bus load** of the last minute, now and the peak.
-- **Frames:** sent (TX), received with the RX ID (RX), and all received ones (RX all). Error counters and receive overruns
-  are added when there are any.
+## Connection and CAN bus in the status bar
+The status bar shows CAN or TCP/IP, whether termy is connected, and what was sent (TX) and received (RX): frames for CAN, RX
+only with the RX ID, and bytes for TCP. For CAN there are also the bus state and the bus load in percent. Move the mouse over
+them for the rest:
+- **Connection:** to what. For TCP also since when, and the receive rate. TCP has no load in
+  percent, because it has no fixed bitrate.
+- **CAN bus:** peak load and a graph of the last minute, all received frames (RX all), error counters, receive overruns, **Reset counters** and **Reset bus**. The tooltip of a row says what it means.
 
-Move the mouse over it for the rest: a larger load graph with single values, what the numbers mean, **Reset counters** and
-**Reset bus**. The shortcut hints are hidden meanwhile.
+Frames that were lost because of an overrun are also reported in the command history.
 
 At **bus off**, the channel is taken off the bus and waiting commands are discarded. Remove the cause (wiring, termination,
 bitrate), move the mouse over the bus state and press **Reset bus**. termy never resets by itself. If the reset does not help,
 unplug the adapter and plug it in again.
 
 ## If the screen looks wrong
-- **Tools > Unsupported Sequences** lists what the device sent and termy ignored. The list can be copied.
+- **Help > Unsupported Sequences** lists what the device sent and termy ignored. The list can be copied.
 - Origin mode (DECOM) is not supported: devices set it and still address the whole screen.
-- A recording (**Tools > Start Recording**) shows exactly what the device sent.
+- A recording (**Recording > Start Recording**) shows exactly what the device sent.
 
 ## Known limitations
 - Classic CAN only.

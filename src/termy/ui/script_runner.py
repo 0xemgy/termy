@@ -48,6 +48,10 @@ class ScriptRunner(QObject):
             text += f", run {self.run}" + (f"/{self.script.repeat}" if self.script.repeat else "")
         return text
 
+    @property
+    def short_progress(self) -> str:
+        return f"{self.step}/{len(self._lines)}" if self.script else ""
+
     def _next(self) -> None:
         script = self.script
         if script is None:

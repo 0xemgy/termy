@@ -19,7 +19,7 @@ Statuses:
 | 008 | One JSON file per project; machine state stays outside | Accepted; sessions superseded by 018 |
 | 009 | QSettings as INI in termy home | Accepted |
 | 010 | Recording as JSON Lines, raw events first | Accepted |
-| 011 | Four refresh detectors instead of five | Accepted |
+| 011 | Four refresh detectors instead of five | Superseded by 038 |
 | 012 | A selection belongs to positions, not to content | Accepted |
 | 013 | One package, plotty's tooling | Accepted |
 | 014 | Vertical slices instead of the spec's stage order | Accepted |
@@ -45,6 +45,8 @@ Statuses:
 | 034 | No origin mode | Accepted |
 | 035 | Fewer settings, no sidebar | Accepted |
 | 036 | The connection goes on during a playback | Accepted |
+| 037 | Quiet status bar, one settings window, fewer menus | Accepted |
+| 038 | No local echo, no choice of encoding, only manual snapshots | Accepted |
 
 ## Deviations from the spec
 
@@ -66,7 +68,7 @@ Statuses:
 | §8 send control characters | Removed; not needed (user, 2026-12-03) | – |
 | §12 sessions | None; a project is one device or connection | 018 |
 | §14.2 recording of dirty regions | Left out; the raw events already contain it | 010 |
-| §14.3 heuristic detection | Left out until a device needs it | 011 |
+| §14.3 detecting a complete screen; §5.1 and §12.3 local echo | Left out: snapshots are only manual, text is UTF-8 | 038 |
 | §17 structure, §20 order | Fewer files; different order | 013, 014 |
 
 Conflicts inside the spec, and how they are resolved:
@@ -225,7 +227,7 @@ Conflicts inside the spec, and how they are resolved:
 - SQLite: queries aren't needed. A binary format: not needed at these rates.
 
 ## ADR-011: Four refresh detectors instead of five
-**Status:** Accepted, 2026-12-02.
+**Status:** Superseded by ADR-038, 2026-12-13.
 
 **Decision**
 - Manual, idle, marker, and "before clear-screen". The heuristic one is left out.
@@ -652,3 +654,48 @@ semantics stay.
 **Consequences**
 - The keys have to be disabled explicitly: they would send to a device that is not shown.
 - A lost connection can be opened again only after closing the playback.
+
+## ADR-037: Quiet status bar, one settings window, fewer menus
+**Status:** Accepted, 2026-12-13 (user, D39 to D43). Supersedes the places of menu entries in earlier ADRs.
+
+**Decision**
+- The status bar shows CAN or TCP/IP, connected or not, TX and RX and, for CAN, bus state and load. The rest, e.g. RX all, is
+  shown under the mouse. Every field has the width of its widest text, and there are no lines between the fields. The hint
+  with shortcuts is removed for lack of room.
+- Lost frames (overruns) are reported once as an error in the history, because the status bar doesn't show them any more.
+- TCP shows the bytes sent and received, with target, time and receive rate in the tooltip, but no load. D40 had the bytes in
+  the tooltip only; the user then wanted TX and RX always visible.
+- One window, Configuration > Settings, has tabs for the project and for all projects. The connection keeps its own dialog
+  with the Connect button; timeout and reconnecting of TCP moved there (D42).
+- The menus Edit and View are removed. The context menu has what was in Edit; Pause Display is in the context menus of the
+  terminal and the input. Tools is now Recording (D41); Unsupported Sequences is in Help.
+- Clear Selection blanks the selected text, as Clear Terminal does for everything (D43). It is recorded, and only possible on
+  the live screen. A click ends a selection.
+- One word for what is kept: terminal history (output of the device) and command history (what was sent).
+- A command of another year shows only its date in the history (D39).
+
+**Why**
+- Texts that change their width draw attention, also when nothing important happens.
+- A load in percent needs a fixed bitrate to refer to, and TCP has none.
+- Date and time with the year would make the column wider for good.
+
+**Consequences**
+- In the project file, the terminal history is still called `scrollback`.
+- If a pause, a recording and a script are shown at once over CAN, a window of 80 columns is too narrow for all the fields: RX is cut off.
+
+## ADR-038: No local echo, no choice of encoding, only manual snapshots
+**Status:** Accepted, 2026-12-13 (user). Supersedes ADR-011 and the local echo of ADR-007; deviates from spec §14.3.
+
+**Decision**
+- Local echo is removed; the command history shows what was sent.
+- Text is always UTF-8.
+- A recording takes no snapshots by itself. Only the user takes them.
+
+**Why**
+- The user needs none of it, and every setting makes the window harder to read.
+
+**Consequences**
+- `local_echo`, `encoding` and `snapshots` in older project files are dropped. A device that sends other characters than ASCII
+  in Latin-1 or CP437 is shown with replacement characters.
+- Older recordings are played as before, with their encoding, echo and automatic snapshots. Automatic snapshots that are
+  already stored stay in the submenu From Recordings until they are deleted.

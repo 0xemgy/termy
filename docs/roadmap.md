@@ -142,6 +142,8 @@ Requests of the user, 2026-12-12.
 - ☑ Paused display and snapshots in the status bar (ADR-031); commands of another day with date and time
 - ☑ The connection goes on during a playback (ADR-036)
 - ☑ Demo device over CAN, termy on a net, with a script running
+- ☑ Quiet status bar, traffic of TCP, one settings window, fewer menus (ADR-037)
+- ☑ No local echo, encoding and automatic snapshots (ADR-038)
 - ☐ Tried by the user, also with the real device
 
 Not verified yet: bus-off and unplugging on a net.
@@ -157,6 +159,14 @@ Not verified yet: bus-off and unplugging on a net.
 
 ## Open questions
 None.
+
+## Resolved (user, 2026-12-13)
+- **Commands of another year:** only the date, with the year; the time is in the tooltip (D39).
+- **TCP in the status bar:** details under the mouse, no load (D40); later the same day: TX and RX always visible, also for CAN.
+- **Menu Tools:** renamed to Recording; Snapshots stays a menu of its own (D41).
+- **Connection settings:** stay a dialog of their own (D42). All in ADR-037.
+- **Clear Selection:** blanks the selected text (D43, ADR-037).
+- **Local echo, encoding, automatic snapshots:** removed (ADR-038).
 
 ## Resolved (user, 2026-12-12)
 - **Nets in the installed termy:** the user adds `--pcan-nets FOLDER` to the shortcut by hand; no setting (D36, ADR-026).

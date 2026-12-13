@@ -10,9 +10,10 @@ from PySide6.QtWidgets import QApplication, QDialog, QPushButton
 from pytestqt.qtbot import QtBot
 
 from termy.core.project import CanConfig, load
+from termy.core.scripts import Script, Step
 from termy.transport import nets, pcan
 from termy.transport.nets import NetInfo
-from termy.transport.pcan import ChannelInfo, PcanChannel
+from termy.transport.pcan import BusState, BusStats, ChannelInfo, PcanChannel
 from termy.ui import can_status, connection_dialog
 from termy.ui.connection_dialog import ConnectionDialog
 from termy.ui.main_window import MainWindow
@@ -68,6 +69,16 @@ class Window:
         with self.qtbot.waitSignal(self.channel.opened):
             self.window.connect_action.trigger()
         return self.devices[-1]
+
+
+def value(w: Window, name: str) -> str:
+    """A value in the popup."""
+    details = w.panel.details
+    return details.values[[label.text() for label in details.names].index(name)].text()
+
+
+def counters(w: Window) -> list[str]:
+    return [value(w, name) for name in ("TX 0x600", "RX 0x601", "RX all")]
 
 
 ADAPTER = ChannelInfo("PCAN_USBBUS1", "PCAN-USB", 1, True)
@@ -172,7 +183,7 @@ def test_nets_are_listed_and_used(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch)
     w.apply(d)
     w.connect()
     assert w.nets == ["Virtual"]
-    assert "connected to net Virtual" in w.window._connection_summary.text()
+    assert "Connected to" in (tip := w.window.connection_status.details()) and "net Virtual" in tip
     assert load(w.window.file.path).project.can.net == "Virtual"
     w.window.disconnect_action.trigger()
 
@@ -232,7 +243,7 @@ def test_bus_off_is_shown_and_reset_by_the_user(qtbot: QtBot, monkeypatch: pytes
     device = w.connect()
     assert w.opened == ("PCAN_USBBUS1", 250_000, 1)
     device.incoming.put(frame(b"12345678"))
-    qtbot.waitUntil(lambda: "RX all 1" in w.panel.counters.text())
+    qtbot.waitUntil(lambda: value(w, "RX all") == "1")
     strip = w.window.command_panel.strip
     assert strip.notes == []
 
@@ -240,7 +251,6 @@ def test_bus_off_is_shown_and_reset_by_the_user(qtbot: QtBot, monkeypatch: pytes
     qtbot.waitUntil(lambda: len(strip.notes) == 1)
     assert "press Reset bus" in strip.notes[0]
     assert "Bus off" in w.panel.state_label.text()
-    assert "hover to reset" in w.panel.state_label.text()
     assert len(w.devices) == 1
     w.hover()
     assert w.panel.details.help.isVisible()
@@ -257,7 +267,7 @@ def test_the_load_graph_is_only_in_the_popup(qtbot: QtBot, monkeypatch: pytest.M
     """User, 2026-12-03: the status bar shows the load as text."""
     w = Window(qtbot, monkeypatch, [ADAPTER])
     w.connect()
-    qtbot.waitUntil(lambda: "load" in w.panel.load_label.text())
+    qtbot.waitUntil(lambda: w.panel.load_label.text() == "0%")
     meters = w.panel.findChildren(can_status.LoadMeter)
     assert meters == [w.panel.details.meter]
     assert w.panel.details.meter.window() is w.panel.details
@@ -269,7 +279,7 @@ def test_disconnect_and_connect_again(qtbot: QtBot, monkeypatch: pytest.MonkeyPa
     w.window.disconnect_action.trigger()
     assert w.window.connect_action.isEnabled()
     assert w.devices[0].closed
-    qtbot.waitUntil(lambda: not w.panel.counters.isVisible())
+    qtbot.waitUntil(lambda: w.panel.state_label.text() == "")
     w.connect()
     assert len(w.devices) == 2
 
@@ -301,10 +311,11 @@ def test_the_connection_can_not_be_changed_while_connected(
     assert [a.isEnabled() for a in actions] == [True, False, True]
     w.connect()
     assert [a.isEnabled() for a in actions] == [False, True, False]
-    assert "CAN: connected to PCAN_USBBUS1, 250 kbit/s" in w.window._connection_summary.text()
+    assert w.window.connection_status.text() == "● CAN: Connected", "the rest is in the tooltip"
+    assert "PCAN_USBBUS1, 250 kbit/s" in w.window.connection_status.details()
     w.window.disconnect_action.trigger()
     assert [a.isEnabled() for a in actions] == [True, False, True]
-    assert "Not connected" in w.window._connection_summary.text()
+    assert "Not connected" in w.window.connection_status.text()
 
 
 def test_failure_to_open_is_explained(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -413,11 +424,11 @@ def test_with_equal_device_ids_the_channel_counts(qtbot: QtBot, monkeypatch: pyt
 def test_the_bus_is_only_shown_for_can(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
     w = Window(qtbot, monkeypatch, [ADAPTER])
     assert w.panel.isVisible()
-    assert not w.panel.counters.isVisible()
+    assert w.panel.load_label.text() == ""
     w.connect()
-    assert w.panel.counters.isVisible()
+    assert w.panel.load_label.text() == "0%"
     w.window.disconnect_action.trigger()
-    qtbot.waitUntil(lambda: not w.panel.counters.isVisible())
+    qtbot.waitUntil(lambda: w.panel.load_label.text() == "")
     d = w.dialog()
     d.select(connection_dialog.TCP)
     w.apply(d)
@@ -433,14 +444,14 @@ def test_frames_of_the_configured_identifiers_are_counted_and_can_be_reset(
     qtbot.keyClick(w.window.command_panel.input, Qt.Key.Key_Return)
     for can_id in (0x601, 0x123, 0x601):
         device.incoming.put(frame(b"1", can_id))
-    qtbot.waitUntil(lambda: w.panel.counters.text() == "TX 2  RX 2  RX all 3")
+    qtbot.waitUntil(lambda: counters(w) == ["2", "2", "3"])
+    assert (w.panel.counters.tx.text(), w.panel.counters.rx.text()) == ("TX 2", "RX 2"), "always shown"
     w.hover()
-    details = w.panel.details.text.text()
-    assert "RX 0x601" in details and "2 received" in details and "3 received with any" in details
+    assert all(label.toolTip() for label in w.panel.details.names + w.panel.details.values)
     w.click(w.panel.details.counters_button)
-    qtbot.waitUntil(lambda: w.panel.counters.text() == "TX 0  RX 0  RX all 0")
+    qtbot.waitUntil(lambda: counters(w) == ["0", "0", "0"])
     device.incoming.put(frame(b"1", 0x601))
-    qtbot.waitUntil(lambda: w.panel.counters.text() == "TX 0  RX 1  RX all 1")
+    qtbot.waitUntil(lambda: counters(w) == ["0", "1", "1"])
     assert len(w.devices) == 1, "the bus is not reset"
 
 
@@ -465,13 +476,52 @@ def test_the_details_go_away_and_never_take_the_focus(qtbot: QtBot, monkeypatch:
     qtbot.waitUntil(lambda: not details.isVisible())
 
 
-def test_the_bus_replaces_the_hints(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_nothing_in_the_status_bar_moves(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+    """User, 2026-12-13: connecting, bus state, load and a selection change only the text of their field."""
     w = Window(qtbot, monkeypatch, [ADAPTER])
-    assert w.window._hint.isVisible()
+    window = w.window
+
+    def places() -> list[object]:
+        qtbot.wait(50)
+        fields = (window.connection_status, w.panel, w.panel.counters.tx, w.panel.counters.rx)
+        return [f.geometry() for f in (*fields, window._position_label, window._size_label)]
+
+    before = places()
+    device = w.connect()
+    assert places() == before
+    device.incoming.put(frame(b"some text"))
+    window.terminal.select_all()
+    window.terminal.setFocus()
+    assert places() == before
+    assert "selected" in window._selection_label.text()
+    for state in BusState:
+        w.panel._on_stats(BusStats(state=state, load=1.0, tx_frames=99_999, rx_own=5_000_000))
+        for label in (w.panel.state_label, w.panel.load_label, w.panel.counters.tx, w.panel.counters.rx):
+            assert label.sizeHint().width() <= label.width(), label.text()
+        assert places() == before
+    window.start_recording()
+    window.toggle_pause_display()
+    assert places() == before
+    window.toggle_pause_display()
+    window.runner.start(Script("Warm-up", (Step("status", 5000),) * 12), ["status"] * 12)
+    assert window.runner.script and places() == before
+    window.stop_script()
+    window.stop_recording()
+
+
+def test_lost_frames_are_reported_once(qtbot: QtBot, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The status bar doesn't show them any more, but they must not go unnoticed."""
+    w = Window(qtbot, monkeypatch, [ADAPTER])
     w.connect()
-    qtbot.waitUntil(lambda: not w.window._hint.isVisible())
-    w.window.disconnect_action.trigger()
-    qtbot.waitUntil(w.window._hint.isVisible)
+    told: list[str] = []
+    w.panel.problem.connect(told.append)
+    for overruns in (1, 2, 3):
+        w.panel._on_stats(BusStats(overruns=overruns))
+    assert len(told) == 1 and "lost" in told[0]
+    assert "lost" in "\n".join(w.window.command_panel.strip.notes)
+    w.panel._on_stats(BusStats())  # counters reset
+    w.panel._on_stats(BusStats(overruns=1))
+    assert len(told) == 2
 
 
 def test_pausing_and_snapshots_do_not_resize_the_window(
@@ -492,7 +542,8 @@ def test_pausing_and_snapshots_do_not_resize_the_window(
     window.toggle_pause_display()
     assert layout() == before
     assert window.banner.isVisible()
-    assert window.banner_button.width() >= window.banner_button.minimumSizeHint().width()
+    button = window.banner_button
+    assert button.width() > button.fontMetrics().horizontalAdvance(button.text()) + 8
     window.toggle_pause_display()
     window.take_snapshot()
     window.show_snapshot(window.snapshots.store.snapshots[0])

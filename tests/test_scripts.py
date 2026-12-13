@@ -163,7 +163,7 @@ def test_a_script_is_run_from_the_menu(window: MainWindow, qtbot: QtBot) -> None
     assert transport.sent == b"motor start\r"
     assert not action.isEnabled(), "one at a time"
     assert window.stop_script_button.isVisible()
-    assert "step 1/3" in window._script_label.text()
+    assert "1/3" in window._script_label.text() and "step 1/3" in window._script_label.toolTip()
     qtbot.waitUntil(lambda: transport.sent == b"motor start\rversion\rstop\r")
     entries = window.command_panel.input.history.entries
     assert [e.command for e in entries] == ["motor start", "version", "stop"]

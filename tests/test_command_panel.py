@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -449,6 +449,18 @@ def test_commands_get_their_date_after_midnight(rig: Rig, monkeypatch: pytest.Mo
     [(area, text)] = strip.time_rows()
     assert text == f"{now:%m-%d %H:%M:%S}"
     assert strip.fontMetrics().horizontalAdvance("► " + text) <= area.width() < width
+
+
+def test_commands_of_another_year_have_only_the_date(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """User, 2026-12-13 (D39). The column doesn't get wider; the tooltip has the time."""
+    strip = rig.panel.strip
+    last, first = (datetime(*at).astimezone() for at in ((2026, 12, 31, 23, 59, 58), (2027, 1, 1, 8, 15, 40)))
+    strip.show_entries([Entry("old", last), Entry("new", first)])
+    monkeypatch.setattr(command_panel, "date", SimpleNamespace(today=lambda: date(2027, 1, 2)))
+    (area, old), (_, new) = strip.time_rows()
+    assert (old, new) == ("2026-12-31", "01-01 08:15:40")
+    assert strip.fontMetrics().horizontalAdvance("► " + old) <= area.width()
+    assert "2026-12-31 23:59:58" in strip.tip_at(line_center(strip, 0))
 
 
 def test_errors_are_rows_below_the_last_command(rig: Rig) -> None:

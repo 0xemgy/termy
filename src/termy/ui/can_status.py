@@ -1,14 +1,15 @@
-"""CAN bus in the status bar: bus state, bus load, counters. Details and resets are in a popup above it."""
+"""CAN bus in the status bar: bus state, bus load, TX and RX. The rest is in a popup above it (ADR-037)."""
 
 from __future__ import annotations
 
 from collections import deque
-from html import escape
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QEnterEvent,
+    QFont,
+    QFontMetrics,
     QHelpEvent,
     QHideEvent,
     QMouseEvent,
@@ -20,6 +21,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -31,6 +33,7 @@ from PySide6.QtWidgets import (
 
 from termy.core.project import CanConfig
 from termy.transport.pcan import TICK, BusState, BusStats, PcanChannel
+from termy.ui.counters import Counters, short_count
 
 _BLUE, _GOOD, _WARNING, _SERIOUS, _CRITICAL = "#257de0", "#0aac23", "#fbb315", "#f18a59", "#dc3c3d"
 _LOAD_WARNING, _LOAD_CRITICAL = 0.7, 0.9
@@ -45,6 +48,7 @@ _STATE_LOOK = {
     BusState.PASSIVE: ("◆", _SERIOUS),
     BusState.OFF: ("■", _CRITICAL),
 }
+_LOST = "Received frames were lost: termy read them too late. Output of the device may be missing."
 _BUS_OFF_HELP = (
     "Bus off: too many errors. The channel is off the bus, and waiting frames were discarded. "
     "Check wiring, termination and bitrate. Then move the mouse over the bus state in the status bar "
@@ -116,6 +120,19 @@ class LoadMeter(QWidget):
         return ""
 
 
+# Rows of the popup: name, and what the value means, as a tooltip.
+_STATE, _LOAD, _TX, _RX, _ALL, _ERRORS, _OVERRUNS = range(7)
+_ROWS = [
+    ("Bus state", "From OK over light, heavy and passive to bus off: more and more errors on the bus"),
+    ("Bus load", "Without error frames and repetitions"),
+    ("TX", "Frames handed to the adapter. Whether a device received them is not known."),
+    ("RX", "Frames received with the RX ID of the connection"),
+    ("RX all", "Frames received with any identifier"),
+    ("Errors", "Error counters of the CAN controller"),
+    ("Overruns", "How often received frames were lost, because they were read too late"),
+]
+
+
 class CanDetails(QFrame):
     """Popup above the status bar while the mouse is over the bus. It never takes the focus."""
 
@@ -127,7 +144,16 @@ class CanDetails(QFrame):
         self.help = QLabel(_BUS_OFF_HELP_HERE)
         self.help.setWordWrap(True)
         self.help.hide()
-        self.text = QLabel()
+        table = QGridLayout()
+        table.setHorizontalSpacing(16)
+        table.setColumnStretch(1, 1)
+        self.names, self.values = [], []
+        for row, (name, tip) in enumerate(_ROWS):
+            for column, (labels, text) in enumerate(((self.names, name), (self.values, ""))):
+                label = QLabel(text)
+                label.setToolTip(tip)
+                labels.append(label)
+                table.addWidget(label, row, column)
         self.meter = LoadMeter(320, 3, history)
         self.reset_button = QPushButton("Reset bus")
         self.reset_button.setToolTip(
@@ -141,8 +167,9 @@ class CanDetails(QFrame):
             buttons.addWidget(button)
         buttons.addStretch()
         layout = QVBoxLayout(self)
-        for widget in (self.help, self.text, self.meter):
-            layout.addWidget(widget)
+        layout.addWidget(self.help)
+        layout.addLayout(table)
+        layout.addWidget(self.meter)
         layout.addLayout(buttons)
         self._show_timer = QTimer(self, singleShot=True, interval=_SHOW_DELAY)
         self._show_timer.timeout.connect(self.show_now)
@@ -199,37 +226,47 @@ class CanDetails(QFrame):
         errors = "none recently"
         if stats.tx_errors is not None or stats.rx_errors is not None:
             errors = f"TX {stats.tx_errors or 0}, RX {stats.rx_errors or 0}"
-        rows = [
-            ("Bus state", f"<b>{stats.state.value}</b>"),
-            ("Bus load", f"{stats.load:.0%}, peak {stats.peak:.0%}, without error frames and repetitions"),
-            (f"TX {_id(config.tx_id)}", f"{stats.tx_frames} handed to the adapter; arrival unknown"),
-            (f"RX {_id(config.rx_id)}", f"{stats.rx_own} received"),
-            ("RX all", f"{stats.rx_frames} received with any identifier"),
-            ("Error counters", errors),
-            ("Receive overruns", f"{stats.overruns}" + (" (frames were lost)" if stats.overruns else "")),
-        ]
-        cells = "".join(f"<tr><td>{escape(k)}&nbsp;&nbsp;</td><td>{v}</td></tr>" for k, v in rows)
-        self.text.setText(f"<table>{cells}</table>")
+        self.names[_TX].setText(f"TX {_id(config.tx_id)}")
+        self.names[_RX].setText(f"RX {_id(config.rx_id)}")
+        for row, value in (
+            (_STATE, f"<b>{stats.state.value}</b>"),
+            (_LOAD, f"{stats.load:.0%}, peak {stats.peak:.0%}"),
+            (_TX, f"{stats.tx_frames}"),
+            (_RX, f"{stats.rx_own}"),
+            (_ALL, f"{stats.rx_frames}"),
+            (_ERRORS, errors),
+            (_OVERRUNS, f"{stats.overruns}"),
+        ):
+            self.values[row].setText(value)
         if self.isVisible():
             self.place()
 
 
 class CanStatus(QWidget):
-    bus_off = Signal(str)  # what the user can do about it
+    problem = Signal(str)  # bus off, with what the user can do about it, or lost frames
 
     def __init__(self, channel: PcanChannel, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._channel = channel
         self._config = CanConfig()
         self._state = BusState.OK
+        self._overruns = 0
         self._connected = False
         self._history: deque[float] = deque(maxlen=int(_HISTORY_SECONDS / TICK))
         self.state_label = QLabel()
         self.load_label = QLabel()
-        self.counters = QLabel()
+        self.load_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.details = CanDetails(self, self._history)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(4, 0, 4, 0)
+        # Fixed widths: nothing beside them moves when a value changes.
+        bold = QFont(self.font())
+        bold.setBold(True)
+        texts = [f"{symbol} {state.value}" for state, (symbol, _) in _STATE_LOOK.items()]
+        widest = max(QFontMetrics(bold).horizontalAdvance(text) for text in texts)
+        self.state_label.setFixedWidth(widest + 4)
+        self.load_label.setFixedWidth(self.fontMetrics().horizontalAdvance("100%") + 4)
+        self.counters = Counters(short_count, "99999")
         for widget in (self.state_label, self.load_label, self.counters):
             layout.addWidget(widget)
         self.details.reset_button.clicked.connect(self._reset)
@@ -251,46 +288,32 @@ class CanStatus(QWidget):
     def _on_opened(self) -> None:
         self._connected = True
         self._state = BusState.OK
+        self._overruns = 0
         self._history.clear()
-        self.state_label.setToolTip("")
-        for widget in (self.load_label, self.counters):
-            widget.show()
         self._on_stats(BusStats())
 
     def _show_disconnected(self) -> None:
         self._connected = False
         self.details.hide_now()
-        self.state_label.setText("○ CAN bus")
-        self.state_label.setToolTip("Not connected")
+        self.state_label.clear()  # the field of the connection says it
+        self.load_label.clear()
         self._history.clear()
-        for widget in (self.load_label, self.counters):
-            widget.hide()
 
     def _on_stats(self, stats: BusStats) -> None:
         if not self._connected:
             return  # a late update after closing
         symbol, color = _STATE_LOOK[stats.state]
-        off = stats.state is BusState.OFF
-        hint = " – hover to reset" if off else ""
-        self.state_label.setText(
-            f'<span style="color:{color}">{symbol}</span> <b>{stats.state.value}</b>{hint}'
-        )
-        if off and self._state is not BusState.OFF:
-            self.bus_off.emit(_BUS_OFF_HELP)
+        self.state_label.setText(f'<span style="color:{color}">{symbol}</span> <b>{stats.state.value}</b>')
+        if stats.state is BusState.OFF and self._state is not BusState.OFF:
+            self.problem.emit(_BUS_OFF_HELP)
         self._state = stats.state
+        if stats.overruns and not self._overruns:  # once, until the counters are reset
+            self.problem.emit(_LOST)
+        self._overruns = stats.overruns
         self._history.append(stats.load)
         self.details.meter.update()
-        self.load_label.setText(f"load {stats.load:.0%} (peak {stats.peak:.0%})")
-        parts = [
-            f"TX {stats.tx_frames}",
-            f"RX {stats.rx_own}",
-            f"RX all {stats.rx_frames}",
-        ]
-        if stats.tx_errors is not None or stats.rx_errors is not None:
-            parts.append(f"errors {stats.tx_errors or 0}/{stats.rx_errors or 0}")
-        if stats.overruns:
-            parts.append(f"⚠ lost {stats.overruns}x")
-        self.counters.setText("  ".join(parts))
+        self.load_label.setText(f"{stats.load:.0%}")
+        self.counters.show_counts(stats.tx_frames, stats.rx_own)
         self.details.show_stats(stats, self._config)
 
     # ------------------------------------------------------------------ popup

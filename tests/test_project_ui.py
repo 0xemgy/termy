@@ -18,7 +18,6 @@ from termy.core.project import (
     CanConfig,
     Project,
     ProjectFile,
-    SnapshotConfig,
     TcpConfig,
     TerminalConfig,
     load,
@@ -29,7 +28,7 @@ from termy.transport.base import State, Transport
 from termy.ui import command_manager, dialogs, main_window
 from termy.ui.command_buttons import CommandButtons
 from termy.ui.command_manager import ALIAS, COMMAND, SENDS, CommandManager, Row
-from termy.ui.dialogs import ProjectDialog, SettingsDialog, SizeDialog
+from termy.ui.dialogs import SettingsDialog, SizeDialog
 from termy.ui.fonts import monospaced
 from termy.ui.main_window import MainWindow
 from termy.ui.settings import Appearance, Settings
@@ -70,17 +69,6 @@ def answer(window: MainWindow, monkeypatch: pytest.MonkeyPatch, yes: bool) -> li
     questions: list[str] = []
     monkeypatch.setattr(window, "ask", lambda text: questions.append(text) or yes)
     return questions
-
-
-def test_local_echo(window: MainWindow) -> None:
-    window.project.local_echo = True
-    window._show_project()
-    transport = Loopback()
-    window.controller.connect_to(transport)
-    window._on_submitted("motor start")
-    assert transport.sent == b"motor start\r"
-    assert window._screen.text[0].strip() == "motor start"
-    assert (window._screen.x, window._screen.y) == (0, 1)
 
 
 # ---------------------------------------------------------------------- projects
@@ -152,7 +140,7 @@ def test_switching_changes_everything(window: MainWindow, tmp_path: Path) -> Non
     assert window.windowTitle().startswith("other.termy")
     assert (window._screen.cols, window._screen.rows, window._screen.scrollback.maxlen) == (40, 10, 5)
     assert window.project.line_ending == "LF"
-    assert "Not connected (CAN" in window._connection_summary.text()
+    assert "nothing selected" in window.connection_status.details()
     assert window.project.tcp == TcpConfig("ecu", 7)
     assert window.command_panel.input.history.commands == []
     window.open_project(tmp_path / "bench.termy")
@@ -168,26 +156,56 @@ def test_the_last_project_is_opened_again(window: MainWindow, qtbot: QtBot, tmp_
     again.close()
 
 
-def test_project_dialog(qtbot: QtBot) -> None:
-    project = Project("p", terminal=TerminalConfig(extra={"x": 1}))
-    dialog = ProjectDialog(project)
+def settings_dialog(
+    qtbot: QtBot, project: Project | None = None, appearance: Appearance | None = None
+) -> SettingsDialog:
+    dialog = SettingsDialog(project or Project("p"), appearance or Appearance(), monospaced(11))
     qtbot.addWidget(dialog)
+    return dialog
+
+
+def test_settings_of_the_project(qtbot: QtBot) -> None:
+    project = Project("p", terminal=TerminalConfig(extra={"x": 1}))
+    dialog = settings_dialog(qtbot, project)
+    dialog.tabs.setCurrentIndex(3)
     dialog.name.setText(" ")
     dialog.accept()
-    assert not dialog.error.isHidden()
+    assert not dialog.error.isHidden() and dialog.tabs.currentIndex() == 0, "the tab with the mistake"
     dialog.name.setText("New")
     dialog.line_ending.setCurrentText("LF")
-    dialog.local_echo.setChecked(True)
-    dialog.auto_reconnect.setChecked(True)
-    dialog.timeout.setValue(1234)
     dialog.cols.setValue(100)
-    dialog.encoding.setCurrentText("cp437")
+    dialog.terminal_history.setValue(500)
     dialog.accept()
     dialog.apply_to(project)
-    assert (project.name, project.line_ending, project.local_echo) == ("New", "LF", True)
-    assert (project.tcp.auto_reconnect, project.tcp.timeout_ms) == (True, 1234)
-    assert (project.terminal.cols, project.terminal.encoding) == (100, "cp437")
-    assert project.terminal.extra == {"x": 1}
+    assert (project.name, project.line_ending) == ("New", "LF")
+    assert project.terminal == TerminalConfig(100, 23, 500, {"x": 1})
+
+
+def test_only_changed_settings_are_applied(window: MainWindow, qtbot: QtBot) -> None:
+    """Showing the project again would end the pause."""
+    window.toggle_pause_display()
+    dialog = settings_dialog(qtbot, window.project, window.settings.appearance)
+    dialog.font_size.setValue(14)
+    window.apply_settings(dialog)
+    assert Settings().appearance.font_size == 14
+    assert window.view == "paused"
+    dialog.line_ending.setCurrentText("LF")
+    window.apply_settings(dialog)
+    assert load(window.file.path).project.line_ending == "LF"
+    assert window.view == "live"
+
+
+def test_timeout_and_reconnect_are_in_the_connection_dialog(window: MainWindow, qtbot: QtBot) -> None:
+    window.project.transport = "tcp"
+    dialog = window.connection_dialog()
+    qtbot.addWidget(dialog)
+    assert (dialog.timeout.value(), dialog.auto_reconnect.isChecked()) == (5000, False)
+    dialog.timeout.setValue(1234)
+    dialog.auto_reconnect.setChecked(True)
+    dialog.accept()
+    window.set_connection(dialog)
+    stored = load(window.file.path).project.tcp
+    assert (stored.timeout_ms, stored.auto_reconnect) == (1234, True)
 
 
 # ---------------------------------------------------------------------- commands
@@ -584,25 +602,23 @@ def test_menus(window: MainWindow) -> None:
     menus = {m.title().replace("&", ""): m for m in found if isinstance(m, QMenu)}
     assert list(menus) == [
         "File",
-        "Edit",
         "Connection",
-        "View",
         "Scripts",
         "Snapshots",
+        "Recording",
         "Configuration",
-        "Tools",
         "Help",
     ]
 
     def texts(name: str) -> list[str]:
         return [a.text().replace("&", "").split("\t")[0] for a in menus[name].actions() if a.text()]
 
-    assert "Settings…" in texts("View") and "Settings…" not in texts("File")
-    assert "Project Settings…" in texts("File")
+    assert not any("Settings" in text for text in texts("File")), "one window for all (ADR-037)"
     assert texts("Connection") == ["Connect", "Disconnect", "Settings…"]
     assert texts("Scripts") == ["Stop Script"]
-    assert texts("Configuration") == ["Commands…", "Scripts…"]
-    assert "Start Recording" in texts("Tools")
+    assert texts("Configuration") == ["Commands…", "Scripts…", "Settings…"]
+    assert all("Recording" in text for text in texts("Recording"))
+    assert texts("Help") == ["Keyboard Shortcuts", "Unsupported Sequences…"]
     assert texts("Snapshots")[0] == "Take Snapshot"
     keys = {a.shortcut().toString() for a in window.findChildren(QAction)}
     assert {"Ctrl+F3", "Ctrl+F4"} <= keys
@@ -633,8 +649,7 @@ def test_settings_survive_and_reject_nonsense(termy_home: Path) -> None:
 
 
 def test_settings_dialog(qtbot: QtBot) -> None:
-    dialog = SettingsDialog(Appearance(show_cursor=0), monospaced(11))
-    qtbot.addWidget(dialog)
+    dialog = settings_dialog(qtbot, appearance=Appearance(show_cursor=0))
     assert dialog.appearance.show_cursor == 0
     dialog.font_size.setValue(16)
     dialog.background.set_color("#102030")
@@ -663,7 +678,7 @@ def test_connecting_at_start(
     window: MainWindow, monkeypatch: pytest.MonkeyPatch, wanted: int, loaded: bool, kind: str, connects: bool
 ) -> None:
     monkeypatch.setattr(main_window, "TcpTransport", lambda config: Loopback())
-    window._change_appearance(connect_at_start=wanted)
+    window._apply_appearance(Appearance(connect_at_start=wanted))
     window.project.transport = kind
     window.project.can = CanConfig(channel="PCAN_USBBUS1", device_id=1)
     if not loaded:
@@ -776,11 +791,24 @@ def test_the_title_names_the_file(window: MainWindow, tmp_path: Path) -> None:
     assert window.project.name == "copy", "Save As gives the project the name of the file"
 
 
-def test_the_cursor_can_be_switched_off(window: MainWindow) -> None:
-    assert window._cursor_action.isChecked()
-    window._cursor_action.trigger()
+def test_the_cursor_can_be_switched_off(window: MainWindow, qtbot: QtBot) -> None:
+    dialog = settings_dialog(qtbot, window.project, window.settings.appearance)
+    dialog.show_cursor.setChecked(False)
+    window.apply_settings(dialog)
     assert not window.terminal._show_cursor
     assert Settings().appearance.show_cursor == 0
+
+
+def test_pause_is_in_the_context_menus(window: MainWindow) -> None:
+    """User, 2026-12-13: instead of the View menu. The key works as before."""
+    for menu in (window.terminal.context_menu(), window.command_panel.input.context_menu()):
+        pause = next(a for a in menu.actions() if a.text() == "Pause Display")
+        assert pause.shortcut().toString() == "Pause"
+        pause.trigger()
+        assert window.view == "paused" and pause.isChecked()
+        pause.trigger()
+        assert window.view == "live" and not pause.isChecked()
+        menu.deleteLater()
 
 
 def test_row_and_column(window: MainWindow) -> None:
@@ -872,27 +900,30 @@ def test_the_terminal_asks_for_room_for_all_rows(window: MainWindow) -> None:
 
 def test_settings_can_be_restored(qtbot: QtBot) -> None:
     changed = Appearance("Consolas", 20, "#00ff00", "#102030", 0, 9, 0)
-    dialog = SettingsDialog(changed, monospaced(11))
-    qtbot.addWidget(dialog)
+    dialog = settings_dialog(qtbot, appearance=changed)
     assert dialog.appearance == changed
     dialog.defaults_button.click()
+    assert dialog.appearance == changed, "only the tab that is shown"
+    for tab in (2, 3):  # Appearance, General
+        dialog.tabs.setCurrentIndex(tab)
+        dialog.defaults_button.click()
     assert dialog.appearance == Appearance()
 
 
 def test_project_settings_can_be_restored(qtbot: QtBot) -> None:
-    project = Project("Name", terminal=TerminalConfig(40, 10, 5, "cp437"))
-    project.line_ending, project.local_echo = "LF", True
-    project.snapshots = SnapshotConfig(False, 5, "END")
+    project = Project("Name", terminal=TerminalConfig(40, 10, 5))
+    project.line_ending = "LF"
     project.tcp = TcpConfig("ecu", 7, 1, True)
-    dialog = ProjectDialog(project)
-    qtbot.addWidget(dialog)
-    dialog.defaults_button.click()
+    dialog = settings_dialog(qtbot, project)
+    for tab in range(dialog.tabs.count()):
+        dialog.tabs.setCurrentIndex(tab)
+        dialog.defaults_button.click()
     dialog.apply_to(project)
     default = Project("Name")
     assert project.name == "Name"
-    assert (project.line_ending, project.local_echo) == ("CR", False)
-    assert (project.terminal, project.snapshots) == (default.terminal, default.snapshots)
-    assert project.tcp == TcpConfig("ecu", 7), "host and port are in the connection dialog"
+    assert project.line_ending == "CR"
+    assert project.terminal == default.terminal
+    assert project.tcp == TcpConfig("ecu", 7, 1, True), "TCP is in the connection dialog"
 
 
 def test_clearing_the_history_asks_first(window: MainWindow, monkeypatch: pytest.MonkeyPatch) -> None:

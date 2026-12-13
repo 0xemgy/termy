@@ -29,3 +29,6 @@ class Replayer:
             self._screen.resize(event["cols"], event["rows"])
         elif kind == "clear":
             self._screen.clear()
+        elif kind == "erase":
+            for row, start, end in event["rows"]:
+                self._screen.erase(self._screen.scrolled + row, start, end)
