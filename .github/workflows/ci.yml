@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, ci]
+    branches: [main]
   pull_request:
 
 permissions:
@@ -37,6 +37,12 @@ jobs:
           python-version: ${{ matrix.python }}
           enable-cache: true
       - run: uv sync --locked
+      - name: Screen of usual size (tests open real windows; the default is 1024x768)
+        shell: powershell
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.SystemInformation]::PrimaryMonitorSize
       - run: uv run coverage run -m pytest -m "not hardware"  # there is no PCAN adapter
       - name: Coverage table in the job summary
         shell: bash
