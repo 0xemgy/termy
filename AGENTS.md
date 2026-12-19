@@ -34,7 +34,8 @@ Windows first. It belongs to the **toolsy** suite (plotty, dashy, ...), so follo
   it in this repository, the dependencies or the Windows program (ADR-026).
 - `uv run python tools/demo_device.py`: a device to connect to, on 127.0.0.1:2323.
 - `uv run --group exe pyinstaller --noconfirm tools/termy.spec`: Windows program in `dist/termy`, about 2 min. Then
-  `ISCC.exe tools/termy.iss` (Inno Setup 7): the installer.
+  `packsy install` and `tools/inno_setup/ISCC.exe tools/termy.iss` (Inno Setup from a Packsy package, ADR-040): the installer.
+  In Git Bash, ISCC options need two slashes (`//Q`).
 - `uv run pytest`: all tests. Those marked `hardware` run if two PCAN adapters on one terminated bus are free, else they
   are skipped.
 - `uv run pytest -m "not hardware"`: without adapters, about 2 min. Test windows open on the leftmost screen

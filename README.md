@@ -33,10 +33,12 @@ uv run python tools/demo_device.py --can PCAN_USBBUS2
 ```
 uv run --group exe pyinstaller --noconfirm tools/termy.spec
 ```
-This builds the folder `dist/termy` with `termy.exe` (about 110 MB). With [Inno Setup](https://jrsoftware.org/isinfo.php) 7,
-make an installer of it, `dist/termy-<version>-setup.exe`:
+This builds the folder `dist/termy` with `termy.exe` (about 110 MB). [Inno Setup](https://jrsoftware.org/isinfo.php) makes an
+installer of it, `dist/termy-<version>-setup.exe`. It comes as a [Packsy](https://github.com/0xemgy/packsy) package in
+`tools/inno_setup`, so it need not be installed:
 ```
-& "$env:LOCALAPPDATA\Programs\Inno Setup 7\ISCC.exe" tools\termy.iss
+packsy install
+tools\inno_setup\ISCC.exe tools\termy.iss
 ```
 It installs termy for the current user, without administrator rights, with an entry in the start menu and, if selected, a
 desktop icon and `.termy` files opening with termy. Running a newer one updates termy. Uninstalling keeps settings and

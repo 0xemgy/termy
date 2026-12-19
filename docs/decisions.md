@@ -48,6 +48,7 @@ Statuses:
 | 037 | Quiet status bar, one settings window, fewer menus | Accepted |
 | 038 | No local echo, no choice of encoding, only manual snapshots | Accepted |
 | 039 | Python 3.11 or newer | Accepted |
+| 040 | Inno Setup as a Packsy package | Accepted |
 
 ## Deviations from the spec
 
@@ -710,3 +711,17 @@ semantics stay.
 
 **Consequences**
 - CI runs the tests with 3.11 and 3.14.
+
+## ADR-040: Inno Setup as a Packsy package
+**Status:** Accepted, 2026-12-19 (user). Supplements ADR-030.
+
+**Decision**
+- `packsy.toml` puts the portable Inno Setup 6.7.4 of `github.com/0xemgy/inno_setup` (tag `v6.7.4`) into `tools/inno_setup`,
+  as a link to Packsy's cache. `packsy_lock.toml` fixes the commit.
+
+**Why**
+- The installer can be built on any PC with Packsy, without installing Inno Setup, and always with the same version.
+
+**Consequences**
+- Inno Setup 6.7.4 instead of the 7 installed before. `tools/termy.iss` compiles with it without warnings (2026-12-19).
+- Building the installer needs Packsy and Git LFS. CI does not build it.

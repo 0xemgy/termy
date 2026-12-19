@@ -1,0 +1,5 @@
+# Packsy lock file (auto-generated, do not edit)
+version = 1
+
+[packages]
+"tools/inno_setup" = { url = "https://github.com/0xemgy/inno_setup.git", ref = "v6.7.4", symlink = true, type = "tag", resolved_ref = "refs/tags/v6.7.4", sha = "95f6c5893c267a136d9ae6f1f50cee870f11c1d8", timestamp = "2026-12-19T15:58:34Z" }

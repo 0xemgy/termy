@@ -22,3 +22,8 @@ dist/
 Thumbs.db
 .idea/
 .vscode/
+
+# packsy start (auto-generated, do not edit)
+/.packsy/
+/tools/inno_setup
+# packsy end (auto-generated, do not edit)

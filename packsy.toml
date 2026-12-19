@@ -1,0 +1,2 @@
+[packages]
+"tools/inno_setup" = { url = "https://github.com/0xemgy/inno_setup.git", ref = "v6.7.4", symlink = true }
